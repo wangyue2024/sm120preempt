@@ -11,6 +11,8 @@
 
 > **2026-11-26 更新：Phase 3.4-1（DEF-10）已完成**，详见 [`SM120_V2_PHASE3_4_DEF10_BAR0_PROXY_ZH.md`](SM120_V2_PHASE3_4_DEF10_BAR0_PROXY_ZH.md)：新增 `xsched-bar0d` 代理，普通用户进程即可使用 Level-3 抢占；代理只映射两页 BAR0 并降权为 `nobody`，只接受“发一次脉冲”。非 root 验证 5060 37/37、5080 50/50（`LLM-08` 24/24），抢占延迟 +2–15 µs；两卡全量回归（root 直接映射路径）265/265 + 265/265。§2 表格已同步到当前状态。
 
+> **2026-11-27 更新：Phase 3.5 第二、三轮已完成**，详见 [`SM120_V2_PHASE3_5_DEV_JOURNAL_ZH.md`](SM120_V2_PHASE3_5_DEV_JOURNAL_ZH.md)（开发全记录）与 [`SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md`](SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md)（能力与缺陷评估）：两个不改代码的 vLLM 进程经 XSched 透明调度端到端跑通；修复 DEF-35..42（自动 XQueue 脉冲风暴、默认流绕过、同进程多队列卡死、控制写入依赖 SM、脉冲打断外来上下文、Level-3 对等进程 Xid 109、GLB 客户端退出死锁），OBS-23 饥饿防护，查明 OBS-20（测试竞争），改正多队列测试（T-30）；MPS 验证为跨进程冲突的结构性方案；第一梯队 4 完成；最终回归 5080 288/288、5060 287/288。
+
 > **完整原理与过程文档**：[`SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md`](SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md)（原理与实现详解）、[`SM120_V2_PHASE3_EXPLORATION_REVIEW_ZH.md`](SM120_V2_PHASE3_EXPLORATION_REVIEW_ZH.md)（开发探索回顾与新发现）。
 
 > **2026-11-26 更新：Phase 3.4-2（多进程服务测试）已完成**，详见 [`SM120_V2_PHASE3_4_MULTIPROCESS_ZH.md`](SM120_V2_PHASE3_4_MULTIPROCESS_ZH.md)：HP / LP 分为两个进程后，按请求挂起的 TPOT 两卡均为 solo 的 1.00×（证实 OBS-7 的 GIL 假设）；XSched 透明跨进程调度（`xserver` HPF）LP 71–78%、TPOT P50 0.94–1.02×。新发现并修复 DEF-26（调度器线程无 CUDA 上下文）、DEF-28（`xserver` 收到 SIGTERM 不清理 IPC 队列），缓解 DEF-27（跨进程透明调度下 Lv3 Trap 与上下文切换冲突，Xid 109；GLB 下默认走 Level-1）；记录 OBS-14（显示 GPU 上桌面图形进程偶发 Xid 31）；曾登记的 DEF-25 为测量误判，已撤回，相应改动已回退。两卡全量回归（最终构建，含 Suite 9 与 SYN-xq-idle）288/288 + 288/288。
@@ -148,6 +150,22 @@
 | 3.5-T1-3 vLLM / 7B | ✅（单进程） | vLLM 0.34 + 7B-AWQ；DEF-29/31/32 修复后抢占下输出一致；7B prefill HP P99 1.1 ms（native 3.9）（§4）。跨进程 vLLM、SGLang 待做 |
 | 3.5 收尾 | ✅ | DEF-33（进程退出时堆损坏）修复；最终两卡全量回归 295/295、294/295（OBS-21 开放） |
 | 3.5-T1-4 驱动鲁棒性 | 未开始 | — |
+
+### 4.0c Phase 3.5 第二、三轮完成情况（2026-11-27）
+
+| 项 | 状态 | 文档 |
+|---|---|---|
+| 透明部署端到端（两个 vLLM 进程，`xserver`，自动 XQueue） | **完成**：HP E2E P50 30.0–30.3 ms（独占 30.5），P99 30.5–30.8 ms，LP 88–93%，全部一致 | Phase 3.5 报告 §8.1 |
+| DEF-36 / 37（脉冲风暴、默认流） | **已修复** | 开发全记录 §2.1–2.2 |
+| DEF-38 / 39（同进程多队列卡死、控制写入依赖 SM） | **已修复**；门控开启 26/26、改正后测试 6/6 + 2/2 | §2.3 |
+| DEF-40（脉冲打断外来上下文） | **已修复**：发脉冲前同步检查，微秒级残留窗口 | §2.4 |
+| DEF-41（Level-3 对等进程） | **已修复**：`xserver` 轮换 + 排空字节；MPS 下无需轮换 | §2.5–2.6 |
+| DEF-42（GLB 客户端退出死锁） | **已修复** | §2.7 |
+| OBS-23（极大网格活锁） | **已加防护** | §2.8 |
+| OBS-20 | **已查明**（T-29，测试竞争） | §2.10 |
+| OBS-21 | 未复现，五个假设逐一排除 / 阻止 | §2.11 |
+| 第一梯队 4（驱动鲁棒性） | **完成** | Phase 3.5 报告 §8.6 |
+| 下一步 | MPS 下的 vLLM 端到端；mbarrier / Cluster 内核与 Context CILP 的组合；DEF-34 硬件原因确认 | 评估文档 §9 |
 
 ### 4.1 Phase 3.2 — 正确性收尾（优先，约 1–2 周）
 

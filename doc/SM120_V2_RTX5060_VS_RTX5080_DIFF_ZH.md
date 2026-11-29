@@ -23,6 +23,8 @@
 | **Suite 3 真实未修改 PyTorch 2.11 + cuDNN 9.19 + Triton 3.6.0** | **11 / 11 PASS**（ResNet-50 `70 µs`, ResNet-18 训练 `31 µs`, `cuDNN` SDPA **`23 µs`**, Triton `126 µs`, `PT-05 HP P50=0.290 ms / LP_ret=105.3%`） | **11 / 11 PASS**（ResNet-50 `291 µs`, ResNet-18 训练 `23 µs`, `cuDNN` SDPA **`33 µs`**, Triton `268 µs`, `PT-05 HP P50=0.552 ms / LP_ret=101.9%`） | 双卡 PyTorch 全线 100% PASS |
 | **跨进程 BAR0 旁观者干扰 (`bystander_pure`)** | **`0.011 → 0.011 ms`**（P99/Max 亦 `0.012 → 0.012 ms`, 0 错误） | **`0.015 → 0.015 ms`**（0 错误 0 错配） | 双卡零干扰 |
 
+> **勘误（2026-11-27）**：“跨进程 BAR0 旁观者干扰：双卡零干扰”只基于少量脉冲的延迟测量。持续高频挂起时同卡的原生进程会被杀死（2/2，DEF-40），两个同时运行 Level-3 的进程会触发 Xid 109（14/14，DEF-41）。现有处理（外来上下文检测、`xserver` 轮换、MPS）见 [`SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md`](SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md) §2。
+
 > \* 注：84-SM RTX 5080 上 `CUB DeviceRadixSort`（`LIB-08`）在 `NP=0` (3/3)、`NP=1` (5/5) 及 `Suite 1 all` (`15/15`) 全部 PASS；在 `178 µs` 极高频多 Pass `NP=2` 连续压测下仍有约 7/10 概率通过（3/10 偶发 `cuda error 700`），已列为 Phase 3 多 Pass Look-Back 专项优化项。
 
 ---

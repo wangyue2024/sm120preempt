@@ -2,6 +2,13 @@
 
 All notable changes to the Blackwell (`sm_120`) Level-3 transparent preemption and scheduling system are documented in this file.
 
+## [Unreleased] - 2026-11-27 — Documentation: development journal, capability assessment, errata
+
+- `doc/SM120_V2_PHASE3_5_DEV_JOURNAL_ZH.md`: complete development record of Phase 3.5 rounds 2-3 (timeline; every issue with symptoms, investigation steps including wrong turns, root cause, fix location, validation data and residuals; tools; environment and operations incidents; lessons).
+- `doc/SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md`: capability / defect / boundary assessment against the XSched paper (updated with the MPS results).
+- Errata in the technical manual and the RTX 5060 vs 5080 comparison: the "zero conflict with hardware CILP" and "zero cross-context bystander interference" claims do not hold under sustained pulsing (DEF-40 / DEF-41).
+- Status / roadmap pages, the Phase 3.5 task table (item 4 done, multi-process vLLM done) and both documentation indexes updated.
+
 ## [Unreleased] - 2026-11-27 — Phase 3.5 round 2: transparent multi-process vLLM end to end
 
 Doc: `doc/SM120_V2_PHASE3_5_TIER1_ZH.md` §8; ledger §10.13; environment variables in the principles doc §11.

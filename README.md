@@ -84,7 +84,12 @@ sudo env LD_LIBRARY_PATH="$CUDA_LIB" CUDA_MPS_PIPE_DIRECTORY=/tmp/no_mps_wangyue
 | **[`doc/Blackwell_SM120_Level3_Preemption_Technical_Manual_v2.2.1_ZH.docx`](doc/Blackwell_SM120_Level3_Preemption_Technical_Manual_v2.2.1_ZH.docx)** | **【推荐·35 页排版 Word 完全技术手册（`v2.2.1-sm120`）】** 10 章全景覆盖总体架构、ToolsMemory 11 代码洞、SM120 128-bit SASS 编码与 79 指令、80 槽 Entry Guardian、静态 9-Cave 指令流、GDDR7 控制面与 `u_arena` 承载恢复、BAR0 D10 与安全路由、15 项微架构发现、RTX 5080 & 5060 双卡实测与 Phase 3 规划 |
 | **[`doc/SM120_V2_COMPLETE_TECHNICAL_MANUAL_ZH.md`](doc/SM120_V2_COMPLETE_TECHNICAL_MANUAL_ZH.md)** | **【完整技术手册 Markdown 源文（`v2.2.1-sm120`）】** 与上述 `.docx` 完全同步的 10 章详尽技术手册（适合 GitHub 在线阅读） |
 | [`PROJECT.md`](PROJECT.md) | 研究背景、目录结构、核心 HAL 模块清单与双端开发/安全规范 |
-| [`doc/README.md`](doc/README.md) | 技术文档总览与阅读索引 |
+| [`doc/README.md`](doc/README.md) | 技术文档总览与阅读索引（Phase 3 / 3.5 全部报告、台账、原理与证据） |
+| **[`doc/SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md`](doc/SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md)** | **【最新】Level-3 能力、缺陷与适用边界的全面评估**：对照 XSched 论文模型；Trap 与上下文时间片冲突（Xid 109）的机理、安全条件、现有处理与 MPS 方案；寄存器文件满（DEF-34）；Cluster / mbarrier / 协作启动 / Graph；缺陷归属；生产场景与客观预期 |
+| **[`doc/SM120_V2_PHASE3_5_DEV_JOURNAL_ZH.md`](doc/SM120_V2_PHASE3_5_DEV_JOURNAL_ZH.md)** | **【最新】Phase 3.5 第二、三轮开发全记录**：透明部署两进程 vLLM 打通的全过程，DEF-35..42 / OBS-23 / T-29 / T-30 / MPS 的排查与解决方法 |
+| [`doc/SM120_V2_PHASE3_5_TIER1_ZH.md`](doc/SM120_V2_PHASE3_5_TIER1_ZH.md) | Phase 3.5 报告：Level-3 价值、CUDA Graph 图内抢占、vLLM，第二、三轮结果与回归 |
+| [`doc/SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md`](doc/SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md) | Phase 3 缺陷台账与调查全记录（DEF / OBS / T 编号） |
+| [`doc/SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md`](doc/SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md) | Phase 3 原理与实现详解、环境变量完整参考 |
 | [`doc/SM120_V2_ARCHITECTURE_ZH.md`](doc/SM120_V2_ARCHITECTURE_ZH.md) | Blackwell SM120 v2 静态 9-Cave 引擎、Entry Guardian、状态机、内存布局与硬件安全法则详解 |
 | [`doc/SM120_V2_VERIFICATION_AND_BENCHMARK_ZH.md`](doc/SM120_V2_VERIFICATION_AND_BENCHMARK_ZH.md) | RTX 5080 与 RTX 5060 全量实机正确性验证、微秒级延迟/显存基准与微架构根因实录 |
 | [`doc/SM120_V2_COMPREHENSIVE_EVALUATION_ZH.md`](doc/SM120_V2_COMPREHENSIVE_EVALUATION_ZH.md) | 闭源 CUDA 库、Blackwell 硬件边界、PyTorch/cuDNN/Triton、DNN/LLM 调度 QoS 全方位评测、测试方法论与缺陷全景分析 |
