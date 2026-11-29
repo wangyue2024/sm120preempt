@@ -1,0 +1,183 @@
+=== guarded run start 2026-11-30T03:57:33+08:00 host=<host> plan=~/p3runs/race_matrix.plan ===
+NVIDIA GeForce RTX 5080, 580.95.05, 7 MiB, 0 %, 23
+>>> [G1-busy-1] 03:57:53
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44173 (1.999 ms)
+  PEER_READY mode=busy kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=busy gap=600 ts_lp=def ts_peer=def] OK | lp rc 0 peer rc 0 | mode=alu iters=44173 kernel_ms=4.22 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=7278 pulses=6222 recovery=0 calls=6216 bad=0 | result {"susp": 7306, "pulses": 6246, "recovery": 0, "calls": 6240, "bad": 0, "susp_us_p50": 1635.698979953304, "susp_us_p99": 24808.115005725995} | peer {"mode": "busy", "calls": 35348, "bad": 0} | lp wall 50.9s | new Xid 0 (109: 0) | health ok | last phase running (susp #7305, began 03:58:46.566896) | first 719 at -
+<<< [G1-busy-1] rc=0 wall=54.0s
+>>> [G1-busy-2] 03:59:08
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44281 (2.001 ms)
+  PEER_READY mode=busy kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=busy gap=600 ts_lp=def ts_peer=def] FAIL | lp rc -11 peer rc 0 | mode=alu iters=44281 kernel_ms=4.22 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=1445 pulses=1224 recovery=0 calls=1224 bad=0 | result - | peer {"mode": "busy", "calls": 8164, "bad": 0} | lp wall 15.6s | new Xid 1 (109: 1) | health ok | last phase in-suspend (susp #1500, began 03:59:20.839891) | first 719 at 03:59:25.399444
+  xid: Xid (PCI:0000:01:00): 109, pid=397219, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 397262 @ 03:59:25.399444] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+  err: [XSCHED ERRO @ T 397263 @ 03:59:25.399444] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+<<< [G1-busy-2] rc=0 wall=19.4s
+>>> [G1-busy-3] 03:59:47
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44271 (1.998 ms)
+  PEER_READY mode=busy kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=busy gap=600 ts_lp=def ts_peer=def] OK | lp rc 0 peer rc 0 | mode=alu iters=44271 kernel_ms=2.12 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=7276 pulses=6220 recovery=0 calls=6216 bad=0 | result {"susp": 7277, "pulses": 6220, "recovery": 0, "calls": 6216, "bad": 0, "susp_us_p50": 1637.9700100515038, "susp_us_p99": 24902.822013245896} | peer {"mode": "busy", "calls": 35208, "bad": 0} | lp wall 51.0s | new Xid 0 (109: 0) | health ok | last phase running (susp #7276, began 04:00:40.153279) | first 719 at -
+<<< [G1-busy-3] rc=0 wall=54.0s
+>>> [G1-idle-1] 04:01:01
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44264 (1.998 ms)
+  PEER_READY mode=idle kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=idle gap=600 ts_lp=def ts_peer=def] OK | lp rc 0 peer rc 0 | mode=alu iters=44264 kernel_ms=2.01 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=33303 pulses=29600 recovery=0 calls=29600 bad=0 | result {"susp": 33331, "pulses": 29624, "recovery": 0, "calls": 29624, "bad": 0, "susp_us_p50": 271.88597596250474, "susp_us_p99": 10096.757003339007} | peer {"mode": "idle", "calls": 0, "bad": 0} | lp wall 70.9s | new Xid 0 (109: 0) | health ok | last phase running (susp #33330, began 04:02:14.168502) | first 719 at -
+<<< [G1-idle-1] rc=0 wall=74.4s
+>>> [G1-idle-2] 04:02:36
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44285 (1.999 ms)
+  PEER_READY mode=idle kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=idle gap=600 ts_lp=def ts_peer=def] OK | lp rc 0 peer rc 0 | mode=alu iters=44285 kernel_ms=2.01 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=33303 pulses=29600 recovery=0 calls=29600 bad=0 | result {"susp": 33304, "pulses": 29600, "recovery": 0, "calls": 29600, "bad": 0, "susp_us_p50": 271.6770104598254, "susp_us_p99": 10102.868982357904} | peer {"mode": "idle", "calls": 0, "bad": 0} | lp wall 70.9s | new Xid 0 (109: 0) | health ok | last phase running (susp #33303, began 04:03:48.656132) | first 719 at -
+<<< [G1-idle-2] rc=0 wall=74.4s
+>>> [G1-idle-3] 04:04:10
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44261 (1.998 ms)
+  PEER_READY mode=idle kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=idle gap=600 ts_lp=def ts_peer=def] OK | lp rc 0 peer rc 0 | mode=alu iters=44261 kernel_ms=2.01 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=33303 pulses=29600 recovery=0 calls=29600 bad=0 | result {"susp": 33376, "pulses": 29664, "recovery": 0, "calls": 29664, "bad": 0, "susp_us_p50": 253.5599924158305, "susp_us_p99": 10251.703002722934} | peer {"mode": "idle", "calls": 0, "bad": 0} | lp wall 70.9s | new Xid 0 (109: 0) | health ok | last phase running (susp #33375, began 04:05:23.150393) | first 719 at -
+<<< [G1-idle-3] rc=0 wall=74.4s
+>>> [G1-duty25-1] 04:05:45
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44244 (1.998 ms)
+  PEER_READY mode=duty kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=duty:0.25 gap=600 ts_lp=def ts_peer=def] OK | lp rc 0 peer rc 0 | mode=alu iters=44244 kernel_ms=2.01 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=22397 pulses=19834 recovery=0 calls=19832 bad=0 | result {"susp": 22488, "pulses": 19914, "recovery": 0, "calls": 19912, "bad": 0, "susp_us_p50": 265.7879958860576, "susp_us_p99": 14562.255004420877} | peer {"mode": "duty", "calls": 12412, "bad": 0} | lp wall 60.9s | new Xid 0 (109: 0) | health ok | last phase running (susp #22487, began 04:06:47.696670) | first 719 at -
+<<< [G1-duty25-1] rc=0 wall=64.2s
+>>> [G1-duty25-2] 04:07:09
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44274 (1.999 ms)
+  PEER_READY mode=duty kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=duty:0.25 gap=600 ts_lp=def ts_peer=def] OK | lp rc 0 peer rc 0 | mode=alu iters=44274 kernel_ms=2.11 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=22367 pulses=19841 recovery=0 calls=19832 bad=0 | result {"susp": 22476, "pulses": 19937, "recovery": 0, "calls": 19928, "bad": 0, "susp_us_p50": 253.99698643013835, "susp_us_p99": 14608.56301127933} | peer {"mode": "duty", "calls": 12400, "bad": 0} | lp wall 60.9s | new Xid 0 (109: 0) | health ok | last phase running (susp #22475, began 04:08:12.009685) | first 719 at -
+<<< [G1-duty25-2] rc=0 wall=64.2s
+>>> [G1-duty25-3] 04:08:33
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44286 (2.000 ms)
+  PEER_READY mode=duty kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=duty:0.25 gap=600 ts_lp=def ts_peer=def] OK | lp rc 0 peer rc 0 | mode=alu iters=44286 kernel_ms=2.01 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=22366 pulses=19832 recovery=0 calls=19832 bad=0 | result {"susp": 22493, "pulses": 19944, "recovery": 0, "calls": 19944, "bad": 0, "susp_us_p50": 251.51000590994954, "susp_us_p99": 14652.721991296858} | peer {"mode": "duty", "calls": 12400, "bad": 0} | lp wall 60.9s | new Xid 0 (109: 0) | health ok | last phase running (susp #22492, began 04:09:36.332874) | first 719 at -
+<<< [G1-duty25-3] rc=0 wall=64.3s
+>>> [G2-ts256-1] 04:09:58
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44283 (2.000 ms)
+  PEER_READY mode=busy kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=busy gap=600 ts_lp=256 ts_peer=def] OK | lp rc 0 peer rc 0 | mode=alu iters=44283 kernel_ms=2.12 blocks=168 threads=256 timeslice=(2048, 256) det=True | last PROG susp=3463 pulses=2898 recovery=4 calls=2888 bad=0 | result {"susp": 3482, "pulses": 2914, "recovery": 4, "calls": 2904, "bad": 0, "susp_us_p50": 2075.708005577326, "susp_us_p99": 93456.36999933049} | peer {"mode": "busy", "calls": 40760, "bad": 0} | lp wall 51.0s | new Xid 0 (109: 0) | health ok | last phase running (susp #3481, began 04:10:50.816784) | first 719 at -
+<<< [G2-ts256-1] rc=0 wall=54.1s
+>>> [G2-ts256-2] 04:11:12
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44267 (1.998 ms)
+  PEER_READY mode=busy kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=busy gap=600 ts_lp=256 ts_peer=def] OK | lp rc 0 peer rc 0 | mode=alu iters=44267 kernel_ms=4.22 blocks=168 threads=256 timeslice=(2048, 256) det=True | last PROG susp=3503 pulses=2898 recovery=3 calls=2888 bad=0 | result {"susp": 3525, "pulses": 2915, "recovery": 4, "calls": 2904, "bad": 0, "susp_us_p50": 2081.187005387619, "susp_us_p99": 93524.6069857385} | peer {"mode": "busy", "calls": 40704, "bad": 0} | lp wall 51.0s | new Xid 0 (109: 0) | health ok | last phase running (susp #3524, began 04:12:04.934763) | first 719 at -
+<<< [G2-ts256-2] rc=0 wall=54.0s
+>>> [G2-ts256-3] 04:12:26
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44282 (1.999 ms)
+  PEER_READY mode=busy kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=busy gap=600 ts_lp=256 ts_peer=def] OK | lp rc 0 peer rc 0 | mode=alu iters=44282 kernel_ms=2.14 blocks=168 threads=256 timeslice=(2048, 256) det=True | last PROG susp=3436 pulses=2893 recovery=2 calls=2888 bad=0 | result {"susp": 3464, "pulses": 2917, "recovery": 2, "calls": 2912, "bad": 0, "susp_us_p50": 2087.3399917036295, "susp_us_p99": 93475.1029999461} | peer {"mode": "busy", "calls": 40796, "bad": 0} | lp wall 51.1s | new Xid 0 (109: 0) | health ok | last phase running (susp #3463, began 04:13:19.126486) | first 719 at -
+<<< [G2-ts256-3] rc=0 wall=54.0s
+>>> [G2-ts8192-1] 04:13:40
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44254 (1.997 ms)
+  PEER_READY mode=busy kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=busy gap=600 ts_lp=8192 ts_peer=def] FAIL | lp rc -11 peer rc 0 | mode=alu iters=44254 kernel_ms=4.24 blocks=168 threads=256 timeslice=(2048, 8192) det=True | last PROG susp=2380 pulses=2018 recovery=0 calls=2008 bad=0 | result - | peer {"mode": "busy", "calls": 10292, "bad": 0} | lp wall 19.5s | new Xid 1 (109: 1) | health ok | last phase in-suspend (susp #2388, began 04:13:57.146800) | first 719 at 04:14:01.710505
+  xid: Xid (PCI:0000:01:00): 109, pid=414119, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 414163 @ 04:14:01.710505] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+  err: [XSCHED ERRO @ T 414162 @ 04:14:01.710506] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+<<< [G2-ts8192-1] rc=0 wall=22.4s
+>>> [G2-ts8192-2] 04:14:23
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44300 (2.000 ms)
+  PEER_READY mode=busy kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=busy gap=600 ts_lp=8192 ts_peer=def] OK | lp rc 0 peer rc 0 | mode=alu iters=44300 kernel_ms=2.12 blocks=168 threads=256 timeslice=(2048, 8192) det=True | last PROG susp=8467 pulses=7187 recovery=0 calls=7000 bad=0 | result {"susp": 8531, "pulses": 7243, "recovery": 0, "calls": 7056, "bad": 0, "susp_us_p50": 1637.0030061807483, "susp_us_p99": 16143.625980475917} | peer {"mode": "busy", "calls": 33592, "bad": 0} | lp wall 50.9s | new Xid 0 (109: 0) | health ok | last phase running (susp #8530, began 04:15:15.613219) | first 719 at -
+<<< [G2-ts8192-2] rc=0 wall=54.1s
+>>> [G2-ts8192-3] 04:15:37
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44303 (2.000 ms)
+  PEER_READY mode=busy kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=busy gap=600 ts_lp=8192 ts_peer=def] FAIL | lp rc -11 peer rc 0 | mode=alu iters=44303 kernel_ms=4.22 blocks=168 threads=256 timeslice=(2048, 8192) det=True | last PROG susp=2801 pulses=2371 recovery=0 calls=2264 bad=0 | result - | peer {"mode": "busy", "calls": 12136, "bad": 0} | lp wall 22.1s | new Xid 1 (109: 1) | health ok | last phase in-suspend (susp #2880, began 04:15:56.432721) | first 719 at 04:16:01.001152
+  xid: Xid (PCI:0000:01:00): 109, pid=416184, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 416228 @ 04:16:01.001152] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+  err: [XSCHED ERRO @ T 416227 @ 04:16:01.001152] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+<<< [G2-ts8192-3] rc=0 wall=25.5s
+>>> [G2-ts32768-1] 04:16:22
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44278 (1.999 ms)
+  PEER_READY mode=busy kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=busy gap=600 ts_lp=32768 ts_peer=def] FAIL | lp rc -11 peer rc 0 | mode=alu iters=44278 kernel_ms=2.14 blocks=168 threads=256 timeslice=(2048, 32768) det=True | last PROG susp=1650 pulses=1396 recovery=0 calls=1392 bad=0 | result - | peer {"mode": "busy", "calls": 7776, "bad": 0} | lp wall 15.6s | new Xid 1 (109: 1) | health ok | last phase in-suspend (susp #1727, began 04:16:35.460857) | first 719 at 04:16:40.053834
+  xid: Xid (PCI:0000:01:00): 109, pid=416907, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 416951 @ 04:16:40.053834] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+  err: [XSCHED ERRO @ T 416950 @ 04:16:40.053834] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+<<< [G2-ts32768-1] rc=0 wall=19.4s
+>>> [G2-ts32768-2] 04:17:02
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44307 (2.000 ms)
+  PEER_READY mode=busy kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=busy gap=600 ts_lp=32768 ts_peer=def] FAIL | lp rc -11 peer rc 0 | mode=alu iters=44307 kernel_ms=2.12 blocks=168 threads=256 timeslice=(2048, 32768) det=True | last PROG susp=1601 pulses=1361 recovery=0 calls=1360 bad=0 | result - | peer {"mode": "busy", "calls": 7344, "bad": 0} | lp wall 14.9s | new Xid 1 (109: 1) | health ok | last phase in-suspend (susp #1609, began 04:17:14.261490) | first 719 at 04:17:18.852968
+  xid: Xid (PCI:0000:01:00): 109, pid=417495, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 417540 @ 04:17:18.852968] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+  err: [XSCHED ERRO @ T 417541 @ 04:17:18.852969] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+<<< [G2-ts32768-2] rc=0 wall=18.4s
+>>> [G2-ts32768-3] 04:17:40
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44284 (1.998 ms)
+  PEER_READY mode=busy kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=busy gap=600 ts_lp=32768 ts_peer=def] FAIL | lp rc -11 peer rc 0 | mode=alu iters=44284 kernel_ms=4.22 blocks=168 threads=256 timeslice=(2048, 32768) det=True | last PROG susp=3825 pulses=3267 recovery=0 calls=3264 bad=0 | result - | peer {"mode": "busy", "calls": 15916, "bad": 0} | lp wall 28.1s | new Xid 1 (109: 1) | health ok | last phase in-suspend (susp #3833, began 04:18:05.902867) | first 719 at 04:18:10.492202
+  xid: Xid (PCI:0000:01:00): 109, pid=418050, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 418093 @ 04:18:10.492202] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+  err: [XSCHED ERRO @ T 418094 @ 04:18:10.492202] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+<<< [G2-ts32768-3] rc=0 wall=31.8s
+>>> [G3-gap300-1] 04:18:32
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44294 (2.000 ms)
+  PEER_READY mode=busy kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=busy gap=300 ts_lp=def ts_peer=def] FAIL | lp rc -11 peer rc 0 | mode=alu iters=44294 kernel_ms=2.12 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=3688 pulses=3232 recovery=0 calls=3208 bad=0 | result - | peer {"mode": "busy", "calls": 19252, "bad": 0} | lp wall 31.8s | new Xid 1 (109: 1) | health ok | last phase in-suspend (susp #3763, began 04:19:01.558335) | first 719 at 04:19:06.114811
+  xid: Xid (PCI:0000:01:00): 109, pid=418930, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 418973 @ 04:19:06.114811] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+  err: [XSCHED ERRO @ T 418974 @ 04:19:06.114811] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+<<< [G3-gap300-1] rc=0 wall=35.7s
+>>> [G3-gap300-2] 04:19:28
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44252 (1.997 ms)
+  PEER_READY mode=busy kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=busy gap=300 ts_lp=def ts_peer=def] FAIL | lp rc -11 peer rc 0 | mode=alu iters=44252 kernel_ms=2.14 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=620 pulses=532 recovery=0 calls=520 bad=0 | result - | peer {"mode": "busy", "calls": 4136, "bad": 0} | lp wall 9.7s | new Xid 1 (109: 1) | health ok | last phase in-suspend (susp #628, began 04:19:35.218693) | first 719 at 04:19:39.781559
+  xid: Xid (PCI:0000:01:00): 109, pid=419906, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 419950 @ 04:19:39.781559] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+  err: [XSCHED ERRO @ T 419949 @ 04:19:39.781559] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+<<< [G3-gap300-2] rc=0 wall=13.5s
+>>> [G3-gap1200-1] 04:20:01
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44308 (2.000 ms)
+  PEER_READY mode=busy kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=busy gap=1200 ts_lp=def ts_peer=def] FAIL | lp rc -11 peer rc 0 | mode=alu iters=44308 kernel_ms=2.14 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=1678 pulses=1425 recovery=0 calls=1416 bad=0 | result - | peer {"mode": "busy", "calls": 9044, "bad": 0} | lp wall 16.9s | new Xid 1 (109: 1) | health ok | last phase in-suspend (susp #1686, began 04:20:15.927873) | first 719 at 04:20:20.492154
+  xid: Xid (PCI:0000:01:00): 109, pid=420347, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 420390 @ 04:20:20.492154] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+  err: [XSCHED ERRO @ T 420391 @ 04:20:20.492154] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+<<< [G3-gap1200-1] rc=0 wall=20.6s
+>>> [G3-gap1200-2] 04:20:42
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44304 (2.000 ms)
+  PEER_READY mode=busy kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=busy gap=1200 ts_lp=def ts_peer=def] FAIL | lp rc -11 peer rc 0 | mode=alu iters=44304 kernel_ms=4.22 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=388 pulses=328 recovery=0 calls=328 bad=0 | result - | peer {"mode": "busy", "calls": 3072, "bad": 0} | lp wall 8.2s | new Xid 1 (109: 1) | health ok | last phase in-suspend (susp #405, began 04:20:47.914093) | first 719 at 04:20:52.471744
+  xid: Xid (PCI:0000:01:00): 109, pid=420959, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 421003 @ 04:20:52.471744] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+  err: [XSCHED ERRO @ T 421002 @ 04:20:52.471744] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+<<< [G3-gap1200-2] rc=0 wall=11.2s
+>>> [G3-gap2400-1] 04:21:13
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44262 (1.997 ms)
+  PEER_READY mode=busy kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=busy gap=2400 ts_lp=def ts_peer=def] FAIL | lp rc -11 peer rc 0 | mode=alu iters=44262 kernel_ms=2.12 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=1159 pulses=1017 recovery=0 calls=1016 bad=0 | result - | peer {"mode": "busy", "calls": 6372, "bad": 0} | lp wall 13.2s | new Xid 1 (109: 1) | health ok | last phase in-suspend (susp #1182, began 04:21:24.243253) | first 719 at 04:21:28.794221
+  xid: Xid (PCI:0000:01:00): 109, pid=421346, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 421389 @ 04:21:28.794221] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+  err: [XSCHED ERRO @ T 421390 @ 04:21:28.794226] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+<<< [G3-gap2400-1] rc=0 wall=16.3s
+>>> [G3-gap2400-2] 04:21:50
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44296 (1.999 ms)
+  PEER_READY mode=busy kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=busy gap=2400 ts_lp=def ts_peer=def] FAIL | lp rc -11 peer rc 0 | mode=alu iters=44296 kernel_ms=4.22 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=4939 pulses=4327 recovery=0 calls=4328 bad=0 | result - | peer {"mode": "busy", "calls": 23120, "bad": 0} | lp wall 38.3s | new Xid 1 (109: 1) | health ok | last phase in-suspend (susp #4974, began 04:22:25.776621) | first 719 at 04:22:30.337655
+  xid: Xid (PCI:0000:01:00): 109, pid=421849, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 421893 @ 04:22:30.337655] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+  err: [XSCHED ERRO @ T 421892 @ 04:22:30.337655] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+<<< [G3-gap2400-2] rc=0 wall=42.1s
+=== guarded run done 2026-11-30T04:22:32+08:00 ===

@@ -1,0 +1,141 @@
+=== guarded run start 2026-11-30T02:00:10+08:00 host=<host> plan=~/p3runs/race_main.plan ===
+NVIDIA GeForce RTX 5080, 580.95.05, 7 MiB, 0 %, 22
+>>> [RACE-ctrl-sleep] 02:00:25
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 1947 (2.000 ms)
+[CTXSW-RACE mode=sleep peer=no ts=default] OK | lp rc 0 peer rc - | mode=sleep iters=1947 kernel_ms=2.01 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=14349 pulses=12752 recovery=0 calls=12752 bad=0 | result {"susp": 14404, "pulses": 12800, "recovery": 0, "calls": 12800, "bad": 0, "susp_us_p50": 256.6050097811967, "susp_us_p99": 10112.991003552452} | peer - | lp wall 30.9s | new Xid 0 (109: 0) | health ok
+<<< [RACE-ctrl-sleep] rc=0 wall=33.6s
+>>> [RACE-ctrl-mem] 02:01:14
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 458 (1.999 ms)
+[CTXSW-RACE mode=mem peer=no ts=default] OK | lp rc 0 peer rc - | mode=mem iters=458 kernel_ms=2.00 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=14106 pulses=12536 recovery=0 calls=12536 bad=0 | result {"susp": 14233, "pulses": 12648, "recovery": 0, "calls": 12648, "bad": 0, "susp_us_p50": 300.40100682526827, "susp_us_p99": 10050.361976027489} | peer - | lp wall 31.0s | new Xid 0 (109: 0) | health ok
+<<< [RACE-ctrl-mem] rc=0 wall=33.8s
+>>> [RACE-ctrl-smem] 02:02:02
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 40982 (1.997 ms)
+[CTXSW-RACE mode=smem peer=no ts=default] OK | lp rc 0 peer rc - | mode=smem iters=40982 kernel_ms=2.01 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=14106 pulses=12536 recovery=0 calls=12536 bad=0 | result {"susp": 14125, "pulses": 12552, "recovery": 0, "calls": 12552, "bad": 0, "susp_us_p50": 271.124008577317, "susp_us_p99": 10412.325005745515} | peer - | lp wall 30.9s | new Xid 0 (109: 0) | health ok
+<<< [RACE-ctrl-smem] rc=0 wall=33.6s
+>>> [RACE-alu-1] 02:02:51
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44279 (1.999 ms)
+  PEER_READY kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=lv1 ts=default] FAIL | lp rc -11 peer rc 0 | mode=alu iters=44279 kernel_ms=4.24 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=1829 pulses=1559 recovery=0 calls=1480 bad=0 | result - | peer {"calls": 9720, "bad": 0} | lp wall 17.8s | new Xid 1 (109: 1) | health ok
+  xid: Xid (PCI:0000:01:00): 109, pid=373578, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 373622 @ 02:03:10.960073] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+  err: [XSCHED ERRO @ T 373621 @ 02:03:10.960073] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+<<< [RACE-alu-1] rc=0 wall=21.5s
+>>> [RACE-sleep-1] 02:03:28
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 1947 (2.000 ms)
+  PEER_READY kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=sleep peer=lv1 ts=default] FAIL | lp rc -11 peer rc 0 | mode=sleep iters=1947 kernel_ms=4.21 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=2555 pulses=2160 recovery=0 calls=2112 bad=0 | result - | peer {"calls": 13232, "bad": 0} | lp wall 22.9s | new Xid 1 (109: 1) | health ok
+  xid: Xid (PCI:0000:01:00): 109, pid=374213, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 374257 @ 02:03:52.631162] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+  err: [XSCHED ERRO @ T 374256 @ 02:03:52.631162] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+<<< [RACE-sleep-1] rc=0 wall=26.6s
+>>> [RACE-mem-1] 02:04:09
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 459 (2.003 ms)
+  PEER_READY kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=mem peer=lv1 ts=default] FAIL | lp rc -11 peer rc 0 | mode=mem iters=459 kernel_ms=4.25 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=6872 pulses=5837 recovery=0 calls=5832 bad=0 | result - | peer {"calls": 33504, "bad": 0} | lp wall 53.0s | new Xid 1 (109: 1) | health ok
+  xid: Xid (PCI:0000:01:00): 109, pid=374971, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 375015 @ 02:05:04.559923] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+  err: [XSCHED ERRO @ T 375016 @ 02:05:04.559923] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+<<< [RACE-mem-1] rc=0 wall=56.2s
+>>> [RACE-smem-1] 02:05:20
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 41029 (1.999 ms)
+  PEER_READY kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=smem peer=lv1 ts=default] FAIL | lp rc -11 peer rc 0 | mode=smem iters=41029 kernel_ms=2.14 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=6632 pulses=5644 recovery=0 calls=5640 bad=0 | result - | peer {"calls": 32296, "bad": 0} | lp wall 51.4s | new Xid 1 (109: 1) | health ok
+  xid: Xid (PCI:0000:01:00): 109, pid=376431, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 376475 @ 02:06:14.033244] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+  err: [XSCHED ERRO @ T 376474 @ 02:06:14.033244] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+<<< [RACE-smem-1] rc=0 wall=55.1s
+>>> [RACE-alu-2] 02:06:31
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44279 (1.999 ms)
+  PEER_READY kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=lv1 ts=default] FAIL | lp rc -11 peer rc 0 | mode=alu iters=44279 kernel_ms=2.12 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=2412 pulses=2056 recovery=0 calls=2056 bad=0 | result - | peer {"calls": 12836, "bad": 0} | lp wall 22.4s | new Xid 1 (109: 1) | health ok
+  xid: Xid (PCI:0000:01:00): 109, pid=377871, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 377914 @ 02:06:55.263489] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+  err: [XSCHED ERRO @ T 377915 @ 02:06:55.263491] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+<<< [RACE-alu-2] rc=0 wall=25.5s
+>>> [RACE-sleep-2] 02:07:11
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 1946 (1.999 ms)
+  PEER_READY kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=sleep peer=lv1 ts=default] OK | lp rc 0 peer rc 0 | mode=sleep iters=1946 kernel_ms=4.21 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=8687 pulses=7440 recovery=0 calls=7432 bad=0 | result {"susp": 8753, "pulses": 7496, "recovery": 0, "calls": 7488, "bad": 0, "susp_us_p50": 1636.5819901693612, "susp_us_p99": 24751.91801204346} | peer {"calls": 42220, "bad": 0} | lp wall 61.0s | new Xid 0 (109: 0) | health ok
+<<< [RACE-sleep-2] rc=0 wall=64.3s
+>>> [RACE-mem-2] 02:08:30
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 458 (1.997 ms)
+  PEER_READY kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=mem peer=lv1 ts=default] FAIL | lp rc -11 peer rc 0 | mode=mem iters=458 kernel_ms=2.12 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=3332 pulses=2830 recovery=0 calls=2824 bad=0 | result - | peer {"calls": 17020, "bad": 0} | lp wall 28.7s | new Xid 1 (109: 1) | health ok
+  xid: Xid (PCI:0000:01:00): 109, pid=380235, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 380278 @ 02:09:01.562309] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+  err: [XSCHED ERRO @ T 380279 @ 02:09:01.562310] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+<<< [RACE-mem-2] rc=0 wall=32.7s
+>>> [RACE-smem-2] 02:09:18
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 41007 (1.997 ms)
+  PEER_READY kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=smem peer=lv1 ts=default] FAIL | lp rc -11 peer rc 0 | mode=smem iters=41007 kernel_ms=4.24 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=238 pulses=200 recovery=0 calls=200 bad=0 | result - | peer {"calls": 2440, "bad": 0} | lp wall 7.3s | new Xid 1 (109: 1) | health ok
+  xid: Xid (PCI:0000:01:00): 109, pid=381132, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 381176 @ 02:09:27.687102] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+  err: [XSCHED ERRO @ T 381175 @ 02:09:27.687103] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+<<< [RACE-smem-2] rc=0 wall=10.2s
+>>> [RACE-alu-3] 02:09:43
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44277 (1.998 ms)
+  PEER_READY kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=lv1 ts=default] FAIL | lp rc -11 peer rc 0 | mode=alu iters=44277 kernel_ms=2.14 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=4179 pulses=3535 recovery=0 calls=3376 bad=0 | result - | peer {"calls": 20688, "bad": 0} | lp wall 33.8s | new Xid 1 (109: 1) | health ok
+  xid: Xid (PCI:0000:01:00): 109, pid=381491, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 381535 @ 02:10:19.458831] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+  err: [XSCHED ERRO @ T 381534 @ 02:10:19.458831] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+<<< [RACE-alu-3] rc=0 wall=36.7s
+>>> [RACE-sleep-3] 02:10:35
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 1947 (2.000 ms)
+  PEER_READY kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=sleep peer=lv1 ts=default] FAIL | lp rc -11 peer rc 0 | mode=sleep iters=1947 kernel_ms=4.22 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=2320 pulses=1992 recovery=0 calls=1992 bad=0 | result - | peer {"calls": 12216, "bad": 0} | lp wall 21.5s | new Xid 1 (109: 1) | health ok
+  xid: Xid (PCI:0000:01:00): 109, pid=382487, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 382530 @ 02:10:58.989854] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+  err: [XSCHED ERRO @ T 382531 @ 02:10:58.989855] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+<<< [RACE-sleep-3] rc=0 wall=24.5s
+>>> [RACE-mem-3] 02:11:15
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 458 (1.997 ms)
+  PEER_READY kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=mem peer=lv1 ts=default] FAIL | lp rc -11 peer rc 0 | mode=mem iters=458 kernel_ms=4.25 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=3482 pulses=2955 recovery=0 calls=2952 bad=0 | result - | peer {"calls": 17704, "bad": 0} | lp wall 29.8s | new Xid 1 (109: 1) | health ok
+  xid: Xid (PCI:0000:01:00): 109, pid=383198, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 383242 @ 02:11:46.984944] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+  err: [XSCHED ERRO @ T 383241 @ 02:11:46.984945] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+<<< [RACE-mem-3] rc=0 wall=33.7s
+>>> [RACE-smem-3] 02:12:04
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 41003 (1.998 ms)
+  PEER_READY kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=smem peer=lv1 ts=default] FAIL | lp rc -11 peer rc 0 | mode=smem iters=41003 kernel_ms=4.24 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=766 pulses=648 recovery=0 calls=648 bad=0 | result - | peer {"calls": 5084, "bad": 0} | lp wall 11.2s | new Xid 1 (109: 1) | health ok
+  xid: Xid (PCI:0000:01:00): 109, pid=384119, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 384163 @ 02:12:16.999211] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+  err: [XSCHED ERRO @ T 384162 @ 02:12:16.999211] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+<<< [RACE-smem-3] rc=0 wall=14.3s
+>>> [RACE-alu-ts256-1] 02:12:33
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44284 (2.000 ms)
+  PEER_READY kernel_ms=1.00 timeslice=(2048, 256)
+[CTXSW-RACE mode=alu peer=lv1 ts=256] FAIL | lp rc -11 peer rc 0 | mode=alu iters=44284 kernel_ms=2.42 blocks=168 threads=256 timeslice=(2048, 256) det=True | last PROG susp=7221 pulses=6354 recovery=39 calls=6296 bad=0 | result - | peer {"calls": 16492, "bad": 0} | lp wall 39.8s | new Xid 1 (109: 0) | health ok
+  xid: Xid (PCI:0000:01:00): 43, pid=384569, name=python, channel 0x0000000a
+  err: [XSCHED ERRO @ T 384612 @ 02:13:14.958356] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+  err: [XSCHED ERRO @ T 384613 @ 02:13:14.958360] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+<<< [RACE-alu-ts256-1] rc=0 wall=42.9s
+>>> [RACE-alu-ts256-2] 02:13:31
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  calibrated iters 44258 (1.998 ms)
+  PEER_READY kernel_ms=1.00 timeslice=(2048, 256)
+[CTXSW-RACE mode=alu peer=lv1 ts=256] FAIL | lp rc -11 peer rc 0 | mode=alu iters=44258 kernel_ms=2.39 blocks=168 threads=256 timeslice=(2048, 256) det=True | last PROG susp=4216 pulses=3703 recovery=13 calls=3680 bad=0 | result - | peer {"calls": 10112, "bad": 0} | lp wall 27.9s | new Xid 1 (109: 1) | health ok
+  xid: Xid (PCI:0000:01:00): 109, pid=385709, name=python, channel 0x0000000a, errorString CTX SWITCH TIMEOUT, Info 0x1c002
+  err: [XSCHED ERRO @ T 385752 @ 02:14:00.959579] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/common/cuda_command.cpp:31
+  err: [XSCHED ERRO @ T 385753 @ 02:14:00.959581] cuda error 719: unspecified launch failure @ ~/workspace/sm120preempt/xsched/platforms/cuda/hal/src/level1/cuda_queue.cpp:52
+<<< [RACE-alu-ts256-2] rc=0 wall=31.6s
+=== guarded run done 2026-11-30T02:14:03+08:00 ===

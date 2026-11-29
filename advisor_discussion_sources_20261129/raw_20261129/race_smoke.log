@@ -1,0 +1,12 @@
+=== guarded run start 2026-11-30T01:57:36+08:00 host=<host> plan=~/p3runs/race_smoke.plan ===
+NVIDIA GeForce RTX 5080, 580.95.05, 7 MiB, 0 %, 20
+>>> [RACE-smoke-alu-nopeer] 01:57:51
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+[CTXSW-RACE mode=alu peer=no ts=default] OK | lp rc 0 peer rc - | mode=alu iters=44257 kernel_ms=2.00 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=4629 pulses=4112 recovery=0 calls=4112 bad=0 | result {"susp": 4801, "pulses": 4264, "recovery": 0, "calls": 4264, "bad": 0, "susp_us_p50": 263.16699222661555, "susp_us_p99": 10093.065997352824} | peer - | lp wall 11.5s | new Xid 0 (109: 0) | health ok
+<<< [RACE-smoke-alu-nopeer] rc=0 wall=13.2s
+>>> [RACE-smoke-alu-peer] 01:58:19
+bash: warning: setlocale: LC_ALL: cannot change locale (zh_CN.UTF-8)
+  PEER_READY kernel_ms=1.00 timeslice=(2048, 2048)
+[CTXSW-RACE mode=alu peer=lv1 ts=default] OK | lp rc 0 peer rc 0 | mode=alu iters=229 kernel_ms=0.13 blocks=168 threads=256 timeslice=(2048, 2048) det=True | last PROG susp=3123 pulses=1546 recovery=0 calls=6264 bad=0 | result {"susp": 3238, "pulses": 1605, "recovery": 0, "calls": 6480, "bad": 0, "susp_us_p50": 3.2139942049980164, "susp_us_p99": 2014.8300100117922} | peer {"calls": 10136, "bad": 0} | lp wall 10.9s | new Xid 0 (109: 0) | health ok
+<<< [RACE-smoke-alu-peer] rc=0 wall=13.3s
+=== guarded run done 2026-11-30T01:58:32+08:00 ===

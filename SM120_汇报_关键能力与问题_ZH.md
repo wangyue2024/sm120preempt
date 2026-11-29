@@ -230,7 +230,7 @@ HP 达到独占延迟，LP 保留约 90% 吞吐，Level-3 尾延迟明显好于 
 
 **应对（在 XSched 管理范围内已消除触发条件）**：单进程（无切换）；就绪门控（HP 等 LP 驱逐完成再发射，GLB 默认）；`xserver` Level-3 轮换（同一时刻只一个 Level-3 进程运行）；MPS（共用一个硬件上下文，无切换）；外来上下文检测（见 C5）。门控后 5060 0 Xid、5080 TPOT P99 由 3.1–3.5× 降到 1.10–1.29×。
 
-**能否彻底解决**：条件层面已消除；机制层面尚无已验证方案。候选方向：只在 Trap 窗口内临时调大本上下文时间片；把 `BAR.SYNC.TRAP` 改成有超时、可放弃的同步；跨进程抢占改用硬件上下文切换（Context CILP）。
+**能否彻底解决**：条件层面已消除；机制层面尚无已验证方案。候选方向：把 `BAR.SYNC.TRAP` 改成有超时、可放弃的同步；驱逐后不让 LP 立刻变空闲（推迟让出、错开竞争窗口）；跨进程抢占改用硬件上下文切换（Context CILP）。**注意**：“调大时间片来躲”这条路经 11-29 实验否定（时间片越大失败反而越多，见 [`advisor_discussion_sources_20261129/11_实验_20261129_区分性测试_原因定位.md`](advisor_discussion_sources_20261129/11_实验_20261129_区分性测试_原因定位.md)）。
 
 > 专题与逐问分析：[`advisor_discussion_sources_20261129/03_DEF27_专题_死锁机理与问答.md`](advisor_discussion_sources_20261129/03_DEF27_专题_死锁机理与问答.md)；[`doc/SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md`](doc/SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md) §2。
 

@@ -127,7 +127,7 @@ def role_lp(a):
     from bench_mp_serving_p34 import Bridge
     xs = Bridge()
     hwq, xq = xs.create(s, 3)
-    ts = set_timeslice(a.timeslice_us)
+    ts = set_timeslice(a.lp_timeslice_us)
     print(f"LP_READY mode={a.mode} iters={k.iters} kernel_ms={k.kernel_ms:.2f} blocks={k.blocks} "
           f"threads={k.threads} timeslice={ts} det={det}", flush=True)
     stop, n_susp, lat = threading.Event(), [0], []
@@ -189,17 +189,26 @@ def role_peer(a):
     from bench_mp_serving_p34 import Bridge
     xs = Bridge()
     hwq, xq = xs.create(s, 1)          # Level 1: trap handler installed, tenant registered, never pulses
-    ts = set_timeslice(a.timeslice_us)
-    print(f"PEER_READY kernel_ms={k.kernel_ms:.2f} timeslice={ts}", flush=True)
+    ts = set_timeslice(a.peer_timeslice_us)
+    print(f"PEER_READY mode={a.peer_mode} kernel_ms={k.kernel_ms:.2f} timeslice={ts}", flush=True)
+    # peer_mode: busy = launch continuously (always a runnable switch target);
+    #            idle = resident tenant that never launches after setup (no runnable work to switch TO);
+    #            duty = launch a burst then sleep so a runnable target exists only `--peer-duty` of the time.
     t_end, calls, bad = time.time() + a.seconds + 30, 0, 0
     while time.time() < t_end and not os.path.exists(a.peer_stop):
+        if a.peer_mode == "idle":
+            time.sleep(0.02)
+            continue
         for _ in range(4):
             k.launch()
         s.synchronize()
         calls += 4
         if not torch.equal(k.out, gold):
             bad += 1
-    print("PEER_RESULT " + json.dumps({"calls": calls, "bad": bad}), flush=True)
+        if a.peer_mode == "duty" and a.peer_duty < 1.0:
+            burst = 4 * k.kernel_ms / 1e3           # wall time of the burst just launched
+            time.sleep(burst * (1.0 / max(a.peer_duty, 1e-3) - 1.0))
+    print("PEER_RESULT " + json.dumps({"mode": a.peer_mode, "calls": calls, "bad": bad}), flush=True)
     xs.destroy(hwq, xq)
 
 
@@ -235,12 +244,20 @@ def main():
     ap.add_argument("--threads", type=int, default=256)
     ap.add_argument("--sleep-ns", type=int, default=1000)
     ap.add_argument("--chain-log2", type=int, default=26)
-    ap.add_argument("--timeslice-us", type=int, default=0)
+    ap.add_argument("--timeslice-us", type=int, default=0, help="set both contexts' TSG timeslice (0 = leave default)")
+    ap.add_argument("--lp-timeslice-us", type=int, default=-1, help="LP timeslice (fallback: --timeslice-us)")
+    ap.add_argument("--peer-timeslice-us", type=int, default=-1, help="peer timeslice (fallback: --timeslice-us)")
+    ap.add_argument("--peer-mode", default="busy", choices=["busy", "idle", "duty"])
+    ap.add_argument("--peer-duty", type=float, default=0.25, help="runnable fraction for --peer-mode duty")
     ap.add_argument("--iters", type=int, default=0, help="kernel iterations (0: calibrate to --kernel-ms)")
     ap.add_argument("--no-peer", action="store_true")
     ap.add_argument("--peer-stop", default="/tmp/xsched_ctxsw_race_peer.stop")
     ap.add_argument("--phase-file", default="/tmp/xsched_ctxsw_race.phase")
     a = ap.parse_args()
+    if a.lp_timeslice_us < 0:
+        a.lp_timeslice_us = a.timeslice_us
+    if a.peer_timeslice_us < 0:
+        a.peer_timeslice_us = a.timeslice_us
     if a.role == "lp":
         return role_lp(a)
     if a.role == "peer":
@@ -251,7 +268,9 @@ def main():
         k = Kernel(a, torch, torch.cuda.Stream())
         print(f"CALIB {k.iters} {k.kernel_ms:.3f}", flush=True)
         return 0
-    tag = f"mode={a.mode} peer={'no' if a.no_peer else 'lv1'} ts={a.timeslice_us or 'default'}"
+    peer_tag = "no" if a.no_peer else a.peer_mode + (f":{a.peer_duty}" if a.peer_mode == "duty" else "")
+    tag = (f"mode={a.mode} peer={peer_tag} gap={a.gap_us:.0f} "
+           f"ts_lp={a.lp_timeslice_us or 'def'} ts_peer={a.peer_timeslice_us or 'def'}")
     if os.path.exists(STOP_FILE):
         print(f"[CTXSW-RACE {tag}] SKIP | stop file present (an earlier run left the GPU unhealthy)", flush=True)
         return 0
