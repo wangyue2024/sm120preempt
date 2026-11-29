@@ -1,6 +1,6 @@
 # SM120 v2 Phase 3.2 / 3.3：正确性收尾与性能优化报告（2026-11-25 / 11-26）
 
-> 前置文档：[`SM120_V2_PHASE3_SUMMARY_AND_ROADMAP_ZH.md`](SM120_V2_PHASE3_SUMMARY_AND_ROADMAP_ZH.md)（阶段总结与规划）、[`SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md`](SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md)（缺陷台账，已同步更新）
+> 前置文档：[`SM120_V2_PHASE3_SUMMARY_AND_ROADMAP_ZH.md`](SM120_V2_PHASE3_SUMMARY_AND_ROADMAP_ZH.md)（阶段总结与规划）、[`SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md`](../SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md)（缺陷台账，已同步更新）
 > 硬件：RTX 5060（GB206，30 SM，桌面卡）/ RTX 5080（GB203，84 SM，共享服务器，全部测试经 GPU 空闲守护运行）
 > 原则：每项改动都有 A/B 对照或回归证据；无法证明安全的优化（`BAR.RED` 方案）只记录测量上限，不上线。
 
@@ -407,7 +407,7 @@ Mode 5 的 arena（驱逐时保存寄存器/共享内存/局部内存的显存�
 | ACC | 28/28 | - |
 | **all** | **265/265** | |
 
-说明：每个条目是一个独立进程，标签前缀即套件。Suite 1 含 `LIB-08` 额外 30 次重复；Suite 6 含 `LLM-08`（双 Lv3 队列 + HP）与 1 MiB 阈值下的 `LLM-08`（arena 回收与驱逐/恢复交错）；`ACC` 为 Phase 3.2 验收组（`C1` ×10 np=2/3、12 内核链 3 次抢占、`HW-06` ×20、`dnn06` ×5），全部通过即满足 3.2 的验收标准。本次运行的默认配置包含 §3.7 的 `BAR.RED` Guardian 与 §3.8 的门控镜像。全部运行经 `p3_guarded_run.sh`：5080 上每个条目前检查 GPU 上无其他用户进程（本轮 0 次让路）。日志见 [`evidence/phase3_2_3_3_20261126/`](evidence/phase3_2_3_3_20261126/)。
+说明：每个条目是一个独立进程，标签前缀即套件。Suite 1 含 `LIB-08` 额外 30 次重复；Suite 6 含 `LLM-08`（双 Lv3 队列 + HP）与 1 MiB 阈值下的 `LLM-08`（arena 回收与驱逐/恢复交错）；`ACC` 为 Phase 3.2 验收组（`C1` ×10 np=2/3、12 内核链 3 次抢占、`HW-06` ×20、`dnn06` ×5），全部通过即满足 3.2 的验收标准。本次运行的默认配置包含 §3.7 的 `BAR.RED` Guardian 与 §3.8 的门控镜像。全部运行经 `p3_guarded_run.sh`：5080 上每个条目前检查 GPU 上无其他用户进程（本轮 0 次让路）。日志见 [`evidence/phase3_2_3_3_20261126/`](../evidence/phase3_2_3_3_20261126/)。
 
 ### 6.1 Suite 7（Lv3 及其他模式，全部改动合入后）
 

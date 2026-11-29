@@ -3,17 +3,17 @@
 > 适用代码：`main@c44da4f`（`v2.2.1-sm120`）+ 本次提交的 Phase 3 测试资产、DEF-11/12/13 与 **DEF-20** 修复、诊断工具。
 > 详细材料：
 > - 测试方法与性能数据：[`SM120_V2_PHASE3_PRODUCTION_OPS_GROUNDED_TESTS_ZH.md`](SM120_V2_PHASE3_PRODUCTION_OPS_GROUNDED_TESTS_ZH.md)
-> - 缺陷台账与调查全记录：[`SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md`](SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md)
-> - 原始证据（脱敏）：[`evidence/phase3_20261125/`](evidence/phase3_20261125/)
-> - 架构与实现细节：[`SM120_V2_COMPLETE_TECHNICAL_MANUAL_ZH.md`](SM120_V2_COMPLETE_TECHNICAL_MANUAL_ZH.md)（v2.2.1，已加 DEF-20 勘误）
+> - 缺陷台账与调查全记录：[`SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md`](../SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md)
+> - 原始证据（脱敏）：[`evidence/phase3_20261125/`](../evidence/phase3_20261125/)
+> - 架构与实现细节：[`SM120_V2_COMPLETE_TECHNICAL_MANUAL_ZH.md`](../SM120_V2_COMPLETE_TECHNICAL_MANUAL_ZH.md)（v2.2.1，已加 DEF-20 勘误）
 
 > **2026-11-25 晚更新：Phase 3.2 / 3.3 已完成**，详见 [`SM120_V2_PHASE3_2_3_3_REPORT_ZH.md`](SM120_V2_PHASE3_2_3_3_REPORT_ZH.md)：DEF-21 关闭（原合成失败为测试竞态）、DEF-19 缓解、DEF-22/23 修复、Entry Guardian 开销大幅下降（5080 最差 +101% → +56.5%，`embedding`/`gelu` 降至 ≈ 0；默认安全版本）、XQueue 有界自旋、真实服务调度策略 Pareto 前沿、一键两卡回归流水线；最终构建两卡全量回归 **265/265 + 265/265 全部通过**（含 3.2 验收组，该报告 §6）。下文 §0–§4 为 3.2 之前的状态，保留供对照；§4 中 3.2/3.3 各项的完成情况见 §4.0。
 
 > **2026-11-26 更新：Phase 3.4-1（DEF-10）已完成**，详见 [`SM120_V2_PHASE3_4_DEF10_BAR0_PROXY_ZH.md`](SM120_V2_PHASE3_4_DEF10_BAR0_PROXY_ZH.md)：新增 `xsched-bar0d` 代理，普通用户进程即可使用 Level-3 抢占；代理只映射两页 BAR0 并降权为 `nobody`，只接受“发一次脉冲”。非 root 验证 5060 37/37、5080 50/50（`LLM-08` 24/24），抢占延迟 +2–15 µs；两卡全量回归（root 直接映射路径）265/265 + 265/265。§2 表格已同步到当前状态。
 
-> **2026-11-27 更新：Phase 3.5 第二、三轮已完成**，详见 [`SM120_V2_PHASE3_5_DEV_JOURNAL_ZH.md`](SM120_V2_PHASE3_5_DEV_JOURNAL_ZH.md)（开发全记录）与 [`SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md`](SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md)（能力与缺陷评估）：两个不改代码的 vLLM 进程经 XSched 透明调度端到端跑通；修复 DEF-35..42（自动 XQueue 脉冲风暴、默认流绕过、同进程多队列卡死、控制写入依赖 SM、脉冲打断外来上下文、Level-3 对等进程 Xid 109、GLB 客户端退出死锁），OBS-23 饥饿防护，查明 OBS-20（测试竞争），改正多队列测试（T-30）；MPS 验证为跨进程冲突的结构性方案；第一梯队 4 完成；最终回归 5080 288/288、5060 287/288。
+> **2026-11-27 更新：Phase 3.5 第二、三轮已完成**，详见 [`SM120_V2_PHASE3_5_DEV_JOURNAL_ZH.md`](SM120_V2_PHASE3_5_DEV_JOURNAL_ZH.md)（开发全记录）与 [`SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md`](../SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md)（能力与缺陷评估）：两个不改代码的 vLLM 进程经 XSched 透明调度端到端跑通；修复 DEF-35..42（自动 XQueue 脉冲风暴、默认流绕过、同进程多队列卡死、控制写入依赖 SM、脉冲打断外来上下文、Level-3 对等进程 Xid 109、GLB 客户端退出死锁），OBS-23 饥饿防护，查明 OBS-20（测试竞争），改正多队列测试（T-30）；MPS 验证为跨进程冲突的结构性方案；第一梯队 4 完成；最终回归 5080 288/288、5060 287/288。
 
-> **完整原理与过程文档**：[`SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md`](SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md)（原理与实现详解）、[`SM120_V2_PHASE3_EXPLORATION_REVIEW_ZH.md`](SM120_V2_PHASE3_EXPLORATION_REVIEW_ZH.md)（开发探索回顾与新发现）。
+> **完整原理与过程文档**：[`SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md`](../SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md)（原理与实现详解）、[`SM120_V2_PHASE3_EXPLORATION_REVIEW_ZH.md`](SM120_V2_PHASE3_EXPLORATION_REVIEW_ZH.md)（开发探索回顾与新发现）。
 
 > **2026-11-26 更新：Phase 3.4-2（多进程服务测试）已完成**，详见 [`SM120_V2_PHASE3_4_MULTIPROCESS_ZH.md`](SM120_V2_PHASE3_4_MULTIPROCESS_ZH.md)：HP / LP 分为两个进程后，按请求挂起的 TPOT 两卡均为 solo 的 1.00×（证实 OBS-7 的 GIL 假设）；XSched 透明跨进程调度（`xserver` HPF）LP 71–78%、TPOT P50 0.94–1.02×。新发现并修复 DEF-26（调度器线程无 CUDA 上下文）、DEF-28（`xserver` 收到 SIGTERM 不清理 IPC 队列），缓解 DEF-27（跨进程透明调度下 Lv3 Trap 与上下文切换冲突，Xid 109；GLB 下默认走 Level-1）；记录 OBS-14（显示 GPU 上桌面图形进程偶发 Xid 31）；曾登记的 DEF-25 为测量误判，已撤回，相应改动已回退。两卡全量回归（最终构建，含 Suite 9 与 SYN-xq-idle）288/288 + 288/288。
 

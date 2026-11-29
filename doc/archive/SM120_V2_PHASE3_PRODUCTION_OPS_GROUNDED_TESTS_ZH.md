@@ -5,7 +5,7 @@
 > **软件**：CUDA 12.9 / PyTorch `2.11.0+cu128` / cuDNN 9.19 / Triton 3.6.0 / transformers 5.24 / peft 0.22
 > **原则**：所有数字均来自本轮两台实机的原始日志（`jsonl` 由脚本自动汇总生成表格，未手工改写）；失败、崩溃与不确定结论如实列出。
 
-> **⚠ 2026-11-25 后续更新（以 [`SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md`](SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md) 为准）**：
+> **⚠ 2026-11-25 后续更新（以 [`SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md`](../SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md) 为准）**：
 > DEF-14 / DEF-15 / DEF-16 以及长期“偶发”的 LIB-08、LLM-07 m5 的**共同根因已确认**为 **DEF-20：Trap 引擎从不保存每个内核最高的 1–3 个通用寄存器**（`SR_REGALLOC` 实测等于寄存器数，原实现按 `−3` 计算；奇数寄存器时 64 位寄存器对越界）。
 > 修复（`SR_REGALLOC−1` + 插桩寄存器数取偶，共 3 行，**未提交**）后：Suite 7 Lv3 **两卡 × 两种构建均 29/29 比特一致**，5080 上 LIB-08 60/60、LLM-07 m5 10/10、Suite 1/4/5/6 全过（WT 构建）。
 > DEF-18 结论已修订（DEF-12 改动应保留）；新增 DEF-21（恢复波次再抢占）、DEF-22（`CALL.ABS` 漏检）；DEF-19（Cluster+DSMEM）仍开放。下文 §0–§5 保留修复前的原始测量与判断，供对照。

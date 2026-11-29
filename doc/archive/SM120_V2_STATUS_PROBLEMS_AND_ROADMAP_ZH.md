@@ -2,7 +2,7 @@
 
 **文档版本**：`v2.2.1-sm120`（双卡 RTX 5080 `GB203` + RTX 5060 `GB206` 100% 实机闭环里程碑）  
 **更新日期**：2026-11-24  
-**研究合作**：NVIDIA × 上海交通大学 IPADS 实验室（仅用于学术研究）  
+**声明**：仅用于学术用途，不用于商用  
 **核心目标**：面向 NVIDIA Blackwell (`sm_120`) 架构，打造**用户态透明、零内核源码修改、不依赖幂等性假设**的硬件级细粒度 GPU 抢占与可恢复调度系统。
 
 ---
@@ -11,7 +11,7 @@
 
 本文档以下内容反映 `v2.2.1` 与 2026-11-25 时的判断，后续进展以这些文档为准：
 
-- [`SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md`](SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md)：**Level-3 能力、缺陷与适用边界的全面评估**（对照 XSched 论文；Trap 与上下文时间片冲突的机理与安全条件；DEF-34；不支持的特性；缺陷归属；生产场景）
+- [`SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md`](../SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md)：**Level-3 能力、缺陷与适用边界的全面评估**（对照 XSched 论文；Trap 与上下文时间片冲突的机理与安全条件；DEF-34；不支持的特性；缺陷归属；生产场景）
 - [`SM120_V2_PHASE3_5_DEV_JOURNAL_ZH.md`](SM120_V2_PHASE3_5_DEV_JOURNAL_ZH.md)：Phase 3.5 第二、三轮开发全记录（DEF-35..42、OBS-23、T-28..30、MPS）
 - [`SM120_V2_PHASE3_5_TIER1_ZH.md`](SM120_V2_PHASE3_5_TIER1_ZH.md)：Phase 3.5 报告（第一梯队与第二、三轮结果）
 
@@ -21,7 +21,7 @@
 
 本文档以下内容反映 `v2.2.1` 时的判断。2026-11-25 的生产算子与真实负载测试发现并定位了新的缺陷，完整记录见：
 
-- [`SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md`](SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md)：缺陷台账与调查全记录（DEF-14..22、OBS-1..12、测试方法问题、环境问题、调查时间线）
+- [`SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md`](../SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md)：缺陷台账与调查全记录（DEF-14..22、OBS-1..12、测试方法问题、环境问题、调查时间线）
 - [`SM120_V2_PHASE3_PRODUCTION_OPS_GROUNDED_TESTS_ZH.md`](SM120_V2_PHASE3_PRODUCTION_OPS_GROUNDED_TESTS_ZH.md)：Suite 7 生产算子与 Suite 8 真实模型服务测试
 
 要点：**DEF-20（P0）Trap 引擎漏存每个内核最高 1–3 个寄存器**是 dtype 转换/CUB/topk 崩溃、Triton RMSNorm 静默错误以及 LIB-08、LLM-07 偶发错误的共同根因，修复已在两卡验证（未提交）；开放项为 DEF-21（恢复波次再抢占）、DEF-19（Cluster+DSMEM）、DEF-17（Guardian 每 CTA 开销）、DEF-22（`CALL.ABS` 漏检）。下文“P0/P1 全部清零”的结论在本次测试中被推翻。
@@ -32,9 +32,9 @@
 
 | 阶段 | 核心内容 | 完成状态 | 关键产出物 |
 | :--- | :--- | :---: | :--- |
-| **Stage 1：v2 极简双模式架构重构** | 保留 Mode 1 (`kEarlyExit`) + Mode 5 (`kTrapFrame`) + 独立 Context CILP；静态 9-Cave 引擎（`1,045/1,390` 槽位）、永久 `0x500` B Entry Guardian 与 `BPT.TRAP 0x1` 0 脉冲自陷恢复 | **100% 完成** | [`sm120_sass.h`](../xsched/platforms/cuda/hal/include/xsched/cuda/hal/level3/sm120_sass.h)、[`sm120_arena.cpp`](../xsched/platforms/cuda/hal/src/level3/sm120_arena.cpp)、[`sm120_guardian.cpp`](../xsched/platforms/cuda/hal/src/level3/sm120_guardian.cpp)、[`sm120_trap_engine.cpp`](../xsched/platforms/cuda/hal/src/level3/sm120_trap_engine.cpp) |
-| **Stage 2：双机跨驱动基线验证** | 在 RTX 5080 (`GB203`, `580.95.05`) 与 RTX 5060 (`GB206`, `595.99.02`) 完成 `C++20 -Werror` 零警告、`nvdisasm` 79/79、代码洞跨驱动探测、11/11 E2E 与 CILP 回归 | **100% 完成** | [`SM120_V2_ARCHITECTURE_ZH.md`](SM120_V2_ARCHITECTURE_ZH.md)、[`SM120_V2_VERIFICATION_AND_BENCHMARK_ZH.md`](SM120_V2_VERIFICATION_AND_BENCHMARK_ZH.md) |
-| **Stage 3：五维真实负载评测 + FIX-1~6** | 建立 Suite 1–3 全方位评测体系并根治 6 项深层 HAL 并发/微架构 Bug | **100% 完成** | [`SM120_V2_COMPREHENSIVE_EVALUATION_ZH.md`](SM120_V2_COMPREHENSIVE_EVALUATION_ZH.md)、[`xsched/test/sm120_v2/eval/`](../xsched/test/sm120_v2/eval/) |
+| **Stage 1：v2 极简双模式架构重构** | 保留 Mode 1 (`kEarlyExit`) + Mode 5 (`kTrapFrame`) + 独立 Context CILP；静态 9-Cave 引擎（`1,045/1,390` 槽位）、永久 `0x500` B Entry Guardian 与 `BPT.TRAP 0x1` 0 脉冲自陷恢复 | **100% 完成** | [`sm120_sass.h`](../../xsched/platforms/cuda/hal/include/xsched/cuda/hal/level3/sm120_sass.h)、[`sm120_arena.cpp`](../../xsched/platforms/cuda/hal/src/level3/sm120_arena.cpp)、[`sm120_guardian.cpp`](../../xsched/platforms/cuda/hal/src/level3/sm120_guardian.cpp)、[`sm120_trap_engine.cpp`](../../xsched/platforms/cuda/hal/src/level3/sm120_trap_engine.cpp) |
+| **Stage 2：双机跨驱动基线验证** | 在 RTX 5080 (`GB203`, `580.95.05`) 与 RTX 5060 (`GB206`, `595.99.02`) 完成 `C++20 -Werror` 零警告、`nvdisasm` 79/79、代码洞跨驱动探测、11/11 E2E 与 CILP 回归 | **100% 完成** | [`SM120_V2_ARCHITECTURE_ZH.md`](../SM120_V2_ARCHITECTURE_ZH.md)、[`SM120_V2_VERIFICATION_AND_BENCHMARK_ZH.md`](SM120_V2_VERIFICATION_AND_BENCHMARK_ZH.md) |
+| **Stage 3：五维真实负载评测 + FIX-1~6** | 建立 Suite 1–3 全方位评测体系并根治 6 项深层 HAL 并发/微架构 Bug | **100% 完成** | [`SM120_V2_COMPREHENSIVE_EVALUATION_ZH.md`](SM120_V2_COMPREHENSIVE_EVALUATION_ZH.md)、[`xsched/test/sm120_v2/eval/`](../../xsched/test/sm120_v2/eval/) |
 | **Stage 4 (`v2.2.1`)：Phase 1–2 生产加固 + 10×–548× 性能飞跃 + 双卡全线实机闭环** | **100% GDDR7 显存控制面 + 高优 Copy Engine DMA + `sm120_cond_clear_hdr`**；自适应内核/模式路由器（`SYNCS`/Cluster/Coop/Graph）；`XMemFree_v2` 延迟释放队列；`cuDNN` 动态 SMEM 竞态自愈；`ScopedStreamContext`；`last_kernel_` 并发互斥；SMEM `+0x400` 硬件粒度对齐；**全部 P0/P1 缺陷 `DEF-01..08` 清零** | **RTX 5060 与 RTX 5080 双卡 100% 完成并全线 PASS！** | 双卡 Suite 1 **15/15 PASS**、`DEF-03/06` **PASS**、Suite 2 **`32–70 µs` / `100%` SLO≤2ms**、Suite 3 PyTorch **11/11 PASS**、5080 **11/11 E2E ALL_PASS** & **BAR0 0.000 ms 旁观者干扰** |
 
 ### 双机状态与代码同步核对

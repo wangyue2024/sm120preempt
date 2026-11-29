@@ -1,7 +1,7 @@
 # SM120 Level-3 抢占系统 Phase 3：开发探索全过程回顾与新发现（2026-11-25 ～ 11-26）
 
 > 分支 `phase3-def20-production-testing`（基线 `main@c44da4f` = `v2.2.1-sm120`），硬件：RTX 5060（GB206，30 SM，本地，同时驱动桌面）、RTX 5080（GB203，84 SM，共享服务器，无显示）。
-> 本文按时间顺序记录 Phase 3 做了什么、每个问题是**怎样被发现、提出过哪些假设、用什么实验证实或否定、最后怎样修复与验证**，以及过程中获得的新硬件 / 驱动 / 软件知识和测试方法上的教训（包括我们自己的误判）。机制本身的原理见 [`SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md`](SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md)。
+> 本文按时间顺序记录 Phase 3 做了什么、每个问题是**怎样被发现、提出过哪些假设、用什么实验证实或否定、最后怎样修复与验证**，以及过程中获得的新硬件 / 驱动 / 软件知识和测试方法上的教训（包括我们自己的误判）。机制本身的原理见 [`SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md`](../SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md)。
 
 ---
 
@@ -324,13 +324,13 @@ Suite 8 中，`request` 策略在 HP 请求期间已经完全挂起 LP，5080 �
 
 | 文档 | 内容 |
 |---|---|
-| [`SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md`](SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md) | 全部机制原理、数据布局、参数、环境变量、操作 |
+| [`SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md`](../SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md) | 全部机制原理、数据布局、参数、环境变量、操作 |
 | [`SM120_V2_PHASE3_PRODUCTION_OPS_GROUNDED_TESTS_ZH.md`](SM120_V2_PHASE3_PRODUCTION_OPS_GROUNDED_TESTS_ZH.md) | Phase 3.0 生产算子与真实负载测试 |
 | [`SM120_V2_PHASE3_2_3_3_REPORT_ZH.md`](SM120_V2_PHASE3_2_3_3_REPORT_ZH.md) | Phase 3.2 / 3.3 报告（Guardian 各版本、路由、每调用、PERF-2、调度、空间共享） |
 | [`SM120_V2_PHASE3_4_DEF10_BAR0_PROXY_ZH.md`](SM120_V2_PHASE3_4_DEF10_BAR0_PROXY_ZH.md) | DEF-10 代理设计、安全模型与验证 |
 | [`SM120_V2_PHASE3_4_MULTIPROCESS_ZH.md`](SM120_V2_PHASE3_4_MULTIPROCESS_ZH.md) | 多进程测试、DEF-25/26/27/28、就绪门控、OBS-14/9 |
-| [`SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md`](SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md) | 缺陷台账（逐条现象、根因、修复、验证） |
+| [`SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md`](../SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md) | 缺陷台账（逐条现象、根因、修复、验证） |
 | [`SM120_V2_PHASE3_SUMMARY_AND_ROADMAP_ZH.md`](SM120_V2_PHASE3_SUMMARY_AND_ROADMAP_ZH.md) | 阶段总结与规划 |
-| [`SM120_V2_COMPLETE_TECHNICAL_MANUAL_ZH.md`](SM120_V2_COMPLETE_TECHNICAL_MANUAL_ZH.md) / `.docx` | v2.2.1 技术手册（`.docx` 第 11 章为 Phase 3 勘误与结果） |
+| [`SM120_V2_COMPLETE_TECHNICAL_MANUAL_ZH.md`](../SM120_V2_COMPLETE_TECHNICAL_MANUAL_ZH.md) / `.docx` | v2.2.1 技术手册（`.docx` 第 11 章为 Phase 3 勘误与结果） |
 
 证据目录（均已脱敏）：`evidence/phase3_20261125/`（DEF-20 探针、合成测试、修复前后）、`evidence/phase3_2_3_3_20261126/`（3.2 / 3.3 回归、A/B、门控镜像缺陷复现）、`evidence/phase3_4_def10_20261126/`（非 root、故障注入）、`evidence/phase3_4_mp_20261126/`（多进程、DEF-25/26/27/28）、`evidence/phase3_4_gate_20261126/`（门控 A/B、OBS-15 A/B、最终回归与复跑）。

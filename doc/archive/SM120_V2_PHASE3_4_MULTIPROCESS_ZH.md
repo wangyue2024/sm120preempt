@@ -155,7 +155,7 @@ RTX 5060 同时驱动桌面。本周内核日志中有 4 条桌面进程的 Xid 
 
 ## 4. 回归
 
-两卡全量回归（最终构建，以 root 运行；`regress_p3.py --suites full` + 低负载组，新增 `SYN-xq-idle` 与 Suite 9）：**RTX 5060 288/288、RTX 5080 288/288**。Suite 7 Lv3 两卡 29/29 比特一致（默认与纯 Mode 5 两种配置），Lv3 批量开销中位数 +0.4% / +0.3%，最高 +4.0% / +4.9%（均为 `topk_sampling`）。Suite 9（root，直接映射 BAR0）两卡 6/6：`req-lv3` TPOT P50 1.00×、LP 59% / 68%；`glb-lv1` 的 TPOT P99 这一轮为 1.42× / 1.28×，高于 §3 的单轮结果（见 §3 要点）。`SYN-xq-idle` 两卡通过（同步后约 21 µs 变为 Idle）。回归结束后两卡均无残留 IPC 消息队列；5060 内核日志无新的 Xid；5080 上 0 次让路。证据：[`evidence/phase3_4_mp_20261126/`](evidence/phase3_4_mp_20261126/)。
+两卡全量回归（最终构建，以 root 运行；`regress_p3.py --suites full` + 低负载组，新增 `SYN-xq-idle` 与 Suite 9）：**RTX 5060 288/288、RTX 5080 288/288**。Suite 7 Lv3 两卡 29/29 比特一致（默认与纯 Mode 5 两种配置），Lv3 批量开销中位数 +0.4% / +0.3%，最高 +4.0% / +4.9%（均为 `topk_sampling`）。Suite 9（root，直接映射 BAR0）两卡 6/6：`req-lv3` TPOT P50 1.00×、LP 59% / 68%；`glb-lv1` 的 TPOT P99 这一轮为 1.42× / 1.28×，高于 §3 的单轮结果（见 §3 要点）。`SYN-xq-idle` 两卡通过（同步后约 21 µs 变为 Idle）。回归结束后两卡均无残留 IPC 消息队列；5060 内核日志无新的 Xid；5080 上 0 次让路。证据：[`evidence/phase3_4_mp_20261126/`](../evidence/phase3_4_mp_20261126/)。
 
 ## 5. 文件
 
@@ -176,4 +176,4 @@ RTX 5060：全量回归 **288/288**（就绪门控初版：服务端等待所有
 
 RTX 5080（共享）：全量回归 **283/288**。1 项因另一用户的作业持续占用 GPU 超过 10 分钟而跳过；4 项在 30 s 内于 CUDA 初始化阶段报 `CUDA unknown error`（耗时 0.7 s，含一项 native 运行，不涉及 XSched）。同一时段内核日志有 7 条 `NVRM: Going over RM unhandled interrupt threshold`，逐条对照时间：全部出现在本回归处于“等待 GPU 空闲”、没有任何本方测试运行的时刻，判断为共享主机上他人负载所致。这 5 项与 Suite 9、`SYN-xq-idle`、3 次门控 Lv3 在 GPU 空闲后用最终构建复跑：**15/15**，0 次让路、0 个 CUDA 错误、0 次门控超时，运行后无残留 IPC 队列。
 
-测试安全（T-24）：该 5080 上另一用户在运行自己的 XSched `xserver`（同一 IPC 键 0x1、同一端口）。root 启动的服务端会删除其队列并占用端口；`bench_mp_serving_p34.py` 改为只要键 0x1 的队列属于他人就拒绝启动（包括 root），回归也改为在 GPU 与 IPC 都空闲后才启动。证据中的 GPU 占用记录（含他人进程路径）已脱敏。证据：[`evidence/phase3_4_gate_20261126/`](evidence/phase3_4_gate_20261126/)。
+测试安全（T-24）：该 5080 上另一用户在运行自己的 XSched `xserver`（同一 IPC 键 0x1、同一端口）。root 启动的服务端会删除其队列并占用端口；`bench_mp_serving_p34.py` 改为只要键 0x1 的队列属于他人就拒绝启动（包括 root），回归也改为在 GPU 与 IPC 都空闲后才启动。证据中的 GPU 占用记录（含他人进程路径）已脱敏。证据：[`evidence/phase3_4_gate_20261126/`](../evidence/phase3_4_gate_20261126/)。

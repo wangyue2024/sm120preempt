@@ -1,30 +1,46 @@
-# Blackwell (`sm_120`) Level-3 v2 技术文档中心
+# Blackwell `sm_120` 用户态透明 GPU 硬件抢占（Level-3 Mode 5）文档索引
 
-本目录仅保留与当前 **Blackwell SM120 v2** 代码基线完全同步的权威技术文档（历史探索草稿与 v1 过渡文档已归档清理）。
+> 仅用于学术用途，不用于商用；本资料为个人整理、尚未公开，仅代表个人观点。
+> 硬件：RTX 5060（GB206，30 SM，驱动 595.99.02，本地桌面）、RTX 5080（GB203，84 SM，驱动 580.95.05，无显示共享服务器）。
+> 分支：`phase3-def20-production-testing`。
 
-## 文档索引
+本目录是**当前状态的详细参考资料**（按主题组织）。面向汇报与快速阅读的两份文档在仓库根目录：
 
-| 序号 | 文档 | 适用读者与核心内容 |
-| :---: | :--- | :--- |
-| **★** | **[`Blackwell_SM120_Level3_Preemption_Technical_Manual_v2.2.1_ZH.docx`](Blackwell_SM120_Level3_Preemption_Technical_Manual_v2.2.1_ZH.docx)** | **【推荐·完整排版 Word 权威版（39 页 A4；2026-11-26 新增第 11 章：Phase 3 勘误、缺陷修复与 3.2/3.3 结果）】** 全景 10 章完全技术手册（含封面、导航大纲、27 张双卡数据与 ABI 表格、架构/时序图、PTX 与代码洞剖析）：覆盖总体架构、ToolsMemory 11 代码洞、SM120 128-bit SASS 编码与 79 指令、80 槽位 Entry Guardian 逐槽逻辑、静态 9-Cave（1,045/1,390 槽）指令流、GDDR7 控制面/DMA/`u_arena` 数据承载与 0 脉冲恢复、BAR0 D10 与自适应路由/Shim 加固、15 项微架构发现、RTX 5080 & 5060 全量实测及 Phase 3 规划 |
-| **★** | **[`SM120_V2_COMPLETE_TECHNICAL_MANUAL_ZH.md`](SM120_V2_COMPLETE_TECHNICAL_MANUAL_ZH.md)** | **【完整技术手册 Markdown 权威源文（`v2.2.1-sm120`）】** 与上述 `.docx` 完全一一对应的 10 章完整技术文档，便于在 GitHub / IDE 中直接在线查阅、检索与版本 Diff |
-| **★ 最新·先读** | **[`SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md`](SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md)** | **【原理与实现详解（截至 Phase 3.4）】** 系统全景与三个抢占级别；XQueue 提交 / 发射 / 同步 / 挂起 / 恢复；BAR0 脉冲与 D10 规则；9 个代码洞职责；Mode 5 保存内容与 DEF-20 寄存器级联修正；CTA 状态 A/B/C 与 0 脉冲自陷恢复、条件清零、恢复中再抢占；控制头逐字节布局与参数窗口；Entry Guardian 80 槽位逐段说明及四步优化（去重读、短 CTA 路由、`BAR.RED`、门控镜像）与新确认的 SASS 编码；路由规则；显存；PERF-1/2；DEF-10 代理；跨进程调度与就绪门控；调度策略与上限；环境变量完整参考；构建 / 回归 / 部署操作 |
-| **★ 最新·先读** | **[`SM120_V2_PHASE3_EXPLORATION_REVIEW_ZH.md`](SM120_V2_PHASE3_EXPLORATION_REVIEW_ZH.md)** | **【开发探索全过程回顾与新发现】** 各阶段时间线；测试体系如何建立；DEF-20 的 16 步排查（假设 → 实验 → 结论）；DEF-21 与测试竞态；Guardian 开销逐步拆解与门控镜像缺陷 T-21；PERF-2 的 `perf` 定位；DEF-10 范围界定；多进程中 DEF-25 的误判与撤回、DEF-26 / 27 / 28 的诊断；就绪门控的方案选择与分级验证；Level-1 尾延迟排查（交替 A/B 纠正抽样误导）；共享主机测试安全；18 条新硬件 / 驱动 / 软件知识；T-1..T-24 方法教训；最终结果与开放问题 |
-| **★ 开发全记录** | **[`SM120_V2_PHASE3_5_DEV_JOURNAL_ZH.md`](SM120_V2_PHASE3_5_DEV_JOURNAL_ZH.md)** | **【Phase 3.5 第二、三轮开发全记录（2026-11-27）】** 时间线；DEF-35..42、OBS-23、OBS-20（T-29）、OBS-21、T-28/T-30、MPS 逐条的现象、排查过程（含走错的方向）、根因、修复代码位置、验证数据与残留；新增工具与测试；环境与运维记录（共享 5080、自动更新重启、5060 桌面）；经验 |
-| **★ 评估** | **[`SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md`](SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md)** | **【Level-3 能力、缺陷与适用边界的全面评估（2026-11-27）】** 对照 XSched 论文模型；Trap 与上下文时间片冲突（DEF-27/40/41）的机理、准确的安全条件、现有处理与残留窗口、TSG / MPS / Context CILP 等方案分析；DEF-34 寄存器文件满的条件与影响；Cluster / mbarrier / 协作启动 / Graph 的退化与当前栈中的实测比例；缺陷台账与归属；性能代价；生产场景对照与客观预期 |
-| **★ 最新** | **[`SM120_V2_PHASE3_5_TIER1_ZH.md`](SM120_V2_PHASE3_5_TIER1_ZH.md)** | **【Phase 3.5 第一梯队（2026-11-26）】** Level-3 价值实验（HP 延迟 vs LP 内核时长，4 类 LP × 5 种模式 × 两卡；共驻 OBS-16；DEF-30 尾延迟修复）；CUDA Graph 图内抢占（DEF-09 图展平，按时长展平）；vLLM 0.34 + Qwen2.5 0.5B / 3B / 7B-AWQ（DEF-29 跨流等待、被否决的主机标志设计与驱动锁死锁、DEF-31 恢复重放、DEF-32 图节点继承过期参数窗口的静默错误）；结果矩阵与代价；收尾回归中的 DEF-33（进程退出时堆损坏）、OBS-20 / 21；最终两卡全量回归 295/295、294/295。**第二轮（2026-11-27，§8）**：两个不改代码的 vLLM 进程经 XSched 透明调度打通（HP E2E 29.9 ms ≈ 独占 30.5，LP 保留 88–92%，全部一致）；DEF-36（自动 XQueue 128 个空闲队列的脉冲风暴）、DEF-37（默认流绕过 XSched）、DEF-38（同进程多 Level-3 队列的脉冲竞争致 GPU 卡死）、DEF-34（寄存器文件满不接受 Trap，硬件限制）、DEF-35、DEF-20b 关闭、DEF-39（控制流只用拷贝引擎）、DEF-40（脉冲打断非 XSched 上下文，默认在有外来上下文时不发脉冲）、DEF-41（两个同时运行 Level-3 的进程：Xid 109，默认不发脉冲）；证据 `evidence/phase3_5_round2_20261127/` |
-| **★ 新** | **[`SM120_V2_PHASE3_4_MULTIPROCESS_ZH.md`](SM120_V2_PHASE3_4_MULTIPROCESS_ZH.md)** | **【Phase 3.4-2：HP / LP 多进程服务测试与跨进程调度（2026-11-26）】** 6 种模式两卡结果（按请求挂起 TPOT 1.00×，证实 OBS-7）；DEF-26 / 28 修复、DEF-27（Xid 109）缓解、DEF-25 撤回、OBS-14（显示 GPU 上 Xid 31） |
-| **★ 新** | **[`SM120_V2_PHASE3_4_DEF10_BAR0_PROXY_ZH.md`](SM120_V2_PHASE3_4_DEF10_BAR0_PROXY_ZH.md)** | **【Phase 3.4-1：DEF-10 非 root Level-3 抢占（2026-11-26）】** `xsched-bar0d` 脉冲代理的设计、安全模型（两页 BAR0、降权 `nobody`、组授权、限流、防接错 GPU）、非 root 两卡验证（37/37、50/50）、故障注入与开销（+2–15 µs） |
-| **★ 新** | **[`SM120_V2_PHASE3_2_3_3_REPORT_ZH.md`](SM120_V2_PHASE3_2_3_3_REPORT_ZH.md)** | **【Phase 3.2 / 3.3 正确性收尾与性能优化报告（2026-11-26）】** DEF-21 关闭（测试竞态 T-11 + 约 3,000 次压测抢占）、DEF-19 缓解、DEF-22/23/24 修复；DEF-17：Guardian 去冗余重读、实验 v2 的 LLM-08 二分（11/61 vs 0/78）、短 CTA 路由（SASS 回边分析）；每调用开销：直接提交、调用方 `WaitAll`、布局缓存；调度策略与 `1 − HP 占空比` 上限分析、低负载验证；一键回归流水线（含 3.2 验收组）与两卡全量回归；Suite 7/8 最终数据。证据见 [`evidence/phase3_2_3_3_20261125/`](evidence/phase3_2_3_3_20261125/)（Guardian A/B、LLM-08 二分）与 [`evidence/phase3_2_3_3_20261126/`](evidence/phase3_2_3_3_20261126/)（最终回归、短 CTA 路由、每调用开销、PERF-2、低负载服务） |
-| **★ 新·先读** | **[`SM120_V2_PHASE3_SUMMARY_AND_ROADMAP_ZH.md`](SM120_V2_PHASE3_SUMMARY_AND_ROADMAP_ZH.md)** | **【阶段成果总结与下一步规划（2026-11-25）】** 当前状态一句话、技术基线、Phase 3 测试体系（Suite 1–8 + 合成测试 + 复现工具）、修复后两卡关键结果、已修复/开放缺陷、交付物清单、Phase 3.2–3.5 规划（含验收标准）与风险 |
-| **★ 新** | **[`SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md`](SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md)** | **【Phase 3 缺陷台账与调查全记录（2026-11-25）】** DEF-20 根因（Trap 引擎漏存最高 1–3 个寄存器，`SR_REGALLOC` 实测等于寄存器数）及其修复验证；DEF-14..22 逐项记录（现象/范围/触发/复现/证据/根因/修复/验证/剩余风险/难度）；OBS-1..12 观察；测试方法自身问题 T-1..10；环境问题 E-1..7；调查时间线；工作区改动清单。原始证据见 [`evidence/phase3_20261125/`](evidence/phase3_20261125/) |
-| **★ 新** | **[`SM120_V2_PHASE3_PRODUCTION_OPS_GROUNDED_TESTS_ZH.md`](SM120_V2_PHASE3_PRODUCTION_OPS_GROUNDED_TESTS_ZH.md)** | **【Phase 3 生产算子性能与真实负载接地测试（2026-11-25）】** 遗留 Suite 1/4/5/6 在 RTX 5080 补测；Suite 7（29 个生产算子 × native/shim/Lv1/Lv3 × 双卡：稳态开销、Lv3 覆盖率、挂起延迟、逐调用比特级正确性、原生高优先级流基线）；Suite 8（真实 Qwen2.5-0.5B 权重在线服务 + 离线评测共置：TTFT/TPOT/LP 吞吐）；新增缺陷台账 DEF-14..19（cast / CUB / topk 恢复崩溃、Triton RMSNorm 静默错误、Entry Guardian 每 CTA 开销、DEF-12 改动的回归风险 p=0.019）与诊断工具 |
-| 1 | [`../README.md`](../README.md) | 项目总览、核心特性摘要、一键构建命令与 5 项标准回归入口 |
-| 2 | [`../PROJECT.md`](../PROJECT.md) | 研究背景、双机硬件环境、精简目录树、HAL 模块清单与硬件安全规范 |
-| 3 | [`SM120_V2_ARCHITECTURE_ZH.md`](SM120_V2_ARCHITECTURE_ZH.md) | **核心架构专题（`v2.2.0/v2.2.1`）**：双模式极简设计、静态 9-Cave 代码洞布局（`1,045 / 1,390` 槽位）、100% GDDR7 显存控制面 + 高优 Copy Engine DMA + GPU 原生 `sm120_cond_clear_hdr`、`0x500` B 永久 Entry Guardian（`is_restore_wave` 统一路由 + 五区间无死锁协同）、自适应内核/模式路由器（`SYNCS`/Cluster/Coop/Graph）、`XMemFree_v2` 延迟释放队列与 XSched HAL 集成 |
-| 4 | [`SM120_V2_VERIFICATION_AND_BENCHMARK_ZH.md`](SM120_V2_VERIFICATION_AND_BENCHMARK_ZH.md) | **实机验证与微基准评测（已同步 `v2.2.1`）**：`C++20 -Werror` 零警告构建、`nvdisasm -b SM120` 79/79 编码核验、RTX 5080 & RTX 5060 代码洞探测、11/11 端到端正确性与 100 轮双连压测、Mode 1 vs Mode 5 延迟与显存缩放基准、Context CILP 回归及关键微架构根因复盘 |
-| 5 | [`SM120_V2_COMPREHENSIVE_EVALUATION_ZH.md`](SM120_V2_COMPREHENSIVE_EVALUATION_ZH.md) | **全方位能力评测与 `v2.1.0 → v2.2.1` 优化前后对比**：五维评测方法论、8 大闭源 CUDA 库 + 7 项 Blackwell 硬件特性（双卡 15/15 PASS）、真实未修改 PyTorch 2.11 + cuDNN 9.19 + FlashAttention + Triton 3.6.0（双卡 11/11 PASS）、DNN/LLM/100% SM 饱和 QoS（`32–70 µs` 抢占 / `100%` SLO≤2ms）与 BAR0 跨上下文 0 干扰验证 |
-| 6 | [`SM120_V2_STATUS_PROBLEMS_AND_ROADMAP_ZH.md`](SM120_V2_STATUS_PROBLEMS_AND_ROADMAP_ZH.md) | **阶段总汇报、问题闭环台账与未来规划**：`v2.2.1` 全部 Phase 1–2 成果汇总、`DEF-01..08` + 并发竞态全部解决验证闭环、剩余 2 项架构级 P2 项（`DEF-09` 图内断点、`DEF-10` 非 root BAR0 守护进程）、Phase 3 演进与论文规划及双机同步复跑手册 |
-| 7 | [`SM120_V2_RTX5060_VS_RTX5080_DIFF_ZH.md`](SM120_V2_RTX5060_VS_RTX5080_DIFF_ZH.md) | **RTX 5060 vs RTX 5080 跨芯片/跨驱动差异对比**：`GB206 (595.99.02)` 与 `GB203 (580.95.05)` 的双卡闭环适配状态、ToolsMemory `+0x5900` 偏移漂移、SM 并发与显存缩放、延迟/桌面看门狗/GCC 工具链差异及跨卡可移植清单 |
-| 8 | [`../CHANGELOG.md`](../CHANGELOG.md) | 版本演进记录（`v2.0.0-sm120` → `v2.1.0-sm120` → `v2.2.0-sm120` → `v2.2.1-sm120`） |
-| 9 | [`../xsched/docs/xsched-osdi25.pdf`](../xsched/docs/xsched-osdi25.pdf) | XSched 原始 OSDI'25 学术论文 |
+- **[`SM120_汇报_关键能力与问题_ZH.md`](../SM120_汇报_关键能力与问题_ZH.md)**：按关键词 / topic 组织的单一汇报文档，含关键细节与数据，并链接到本目录对应位置。
+- **[`SM120_汇报_简版_ZH.md`](../SM120_汇报_简版_ZH.md)**：只讲抽象逻辑与能力的简版。
+
+---
+
+## 一、按主题导航（当前参考文档）
+
+| 主题 | 文档 | 内容 |
+|---|---|---|
+| **总体架构** | [`SM120_V2_ARCHITECTURE_ZH.md`](SM120_V2_ARCHITECTURE_ZH.md) | 系统全景、调用路径、Cave 职责概览、BAR0 安全法则与重入保护 |
+| **触发与 Trap 机制（底层）** | [`SM120_V2_COMPLETE_TECHNICAL_MANUAL_ZH.md`](SM120_V2_COMPLETE_TECHNICAL_MANUAL_ZH.md) 第 1–5 章 | BAR0 `0x424684` 脉冲、`.text.traphandler` 定位与代码洞、128-bit SASS 编码、Entry Guardian 逐槽位、9 个代码洞逐洞逻辑 |
+| **控制面、显存与保存 / 恢复** | 同上 第 6 章 | GDDR7 控制面、`Sm120ControlHeader` / `Sm120CtaEntry` / `u_arena` 逐字节 ABI、端到端 Evict → 并发 → 0 脉冲 Restore 时序 |
+| **自适应路由、Shim/HAL、Context CILP** | 同上 第 7 章 | 内核 / 模式自动路由、生产级并发加固、独立硬件 CILP 后端 |
+| **XQueue 运行时、调度与透明部署** | [`SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md`](SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md) | XQueue、挂起 / 恢复序列、显存回收、透传发射、CUDA Graph 展平、跨流事件、跨进程调度与就绪门控、环境变量全参考、构建 / 回归操作 |
+| **能力、缺陷与适用边界（评估）** | [`SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md`](SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md) | 与论文对照、DEF-27 / 40 / 41 跨上下文冲突、DEF-34、退化为 Level-1 的内核类别、缺陷归属、部署约束、场景对照 |
+| **缺陷台账（证据）** | [`SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md`](SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md) | 每个 DEF / OBS / T 项的现象、根因、证据、修复、样本量；测试方法问题；调查时间线 |
+| **跨卡 / 跨驱动可移植性** | [`SM120_V2_RTX5060_VS_RTX5080_DIFF_ZH.md`](SM120_V2_RTX5060_VS_RTX5080_DIFF_ZH.md) | 5060 vs 5080 的规格、驱动偏移、延迟与行为差异，跨卡移植清单 |
+
+## 二、原始证据
+
+- [`evidence/`](evidence/)：各阶段已脱敏的 JSONL 原始结果、Trace 摘录、SASS 现场、内核日志、回归汇总。
+- [`../advisor_discussion_sources_20261129/`](../advisor_discussion_sources_20261129/)：DEF-27 / DEF-34 专题与 2026-11-29 受控实验的原始资料（含 `raw_20261129/`）。
+
+## 三、开发过程归档
+
+[`archive/`](archive/) 保存了按时间线组织的开发过程文档（阶段报告、探索回顾、开发日志、各阶段验证报告）。这些内容的结论都已并入上面的主题文档与缺陷台账；查阅开发经过时参考。
+
+| 归档文档 | 内容 |
+|---|---|
+| `SM120_V2_PHASE3_5_DEV_JOURNAL_ZH.md` | Phase 3.5 开发全记录（每个问题的排查过程，含走过的弯路） |
+| `SM120_V2_PHASE3_5_TIER1_ZH.md` | Phase 3.5 第一梯队：Level-3 价值实验、CUDA Graph、vLLM、透明部署三轮 |
+| `SM120_V2_PHASE3_2_3_3_REPORT_ZH.md` | Phase 3.2 / 3.3：正确性收尾与性能优化 |
+| `SM120_V2_PHASE3_4_MULTIPROCESS_ZH.md` | Phase 3.4-2：多进程服务测试与就绪门控 |
+| `SM120_V2_PHASE3_4_DEF10_BAR0_PROXY_ZH.md` | Phase 3.4-1：非 root 脉冲代理 |
+| `SM120_V2_PHASE3_PRODUCTION_OPS_GROUNDED_TESTS_ZH.md` | 生产算子与真实负载接地测试 |
+| `SM120_V2_PHASE3_EXPLORATION_REVIEW_ZH.md` | Phase 3 探索回顾 |
+| `SM120_V2_COMPREHENSIVE_EVALUATION_ZH.md`、`SM120_V2_VERIFICATION_AND_BENCHMARK_ZH.md` | v2.2 阶段评测与验证 |
+| `SM120_V2_PHASE3_SUMMARY_AND_ROADMAP_ZH.md`、`SM120_V2_STATUS_PROBLEMS_AND_ROADMAP_ZH.md` | 阶段汇总与路线图 |

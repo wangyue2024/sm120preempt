@@ -1,6 +1,6 @@
 # SM120 v2 Phase 3 缺陷台账与问题调查全记录（2026-11-25）
 
-> 配套文档：[`SM120_V2_PHASE3_PRODUCTION_OPS_GROUNDED_TESTS_ZH.md`](SM120_V2_PHASE3_PRODUCTION_OPS_GROUNDED_TESTS_ZH.md)（测试方法与性能数据）
+> 配套文档：[`SM120_V2_PHASE3_PRODUCTION_OPS_GROUNDED_TESTS_ZH.md`](archive/SM120_V2_PHASE3_PRODUCTION_OPS_GROUNDED_TESTS_ZH.md))（测试方法与性能数据）
 > 原始证据：[`evidence/phase3_20261125/`](evidence/phase3_20261125/)（已脱敏的 JSONL 原始结果、Trace 摘录、SASS 现场、探针输出、合成测试与二分结果）
 > 复现工具：[`../xsched/test/sm120_v2/eval/repro/`](../xsched/test/sm120_v2/eval/repro/)
 > 硬件：RTX 5060（GB206，30 SM，驱动 595.99.02）/ RTX 5080（GB203，84 SM，驱动 580.95.05，共享服务器）
@@ -274,7 +274,7 @@
 
 ## 9. Phase 3.2 / 3.3 更新（2026-11-25 晚）
 
-完整设计、测量与回归数据见 [`SM120_V2_PHASE3_2_3_3_REPORT_ZH.md`](SM120_V2_PHASE3_2_3_3_REPORT_ZH.md)。此处记录与缺陷相关的结论。
+完整设计、测量与回归数据见 [`SM120_V2_PHASE3_2_3_3_REPORT_ZH.md`](archive/SM120_V2_PHASE3_2_3_3_REPORT_ZH.md))。此处记录与缺陷相关的结论。
 
 ### 9.1 DEF-21 关闭
 - 重新审视：上一轮“工作区 DEF-12 逻辑在 5060 上 C1 两次抢占 0/10、HEAD 逻辑 10/10”的结论不成立。失败在进程内全有或全无、**零抢占的轮次同样失败**、错误总是网格尾部连续一段 CTA——这是合成测试自身的上传竞态（T-11），每种构建实际上只有 1 个进程样本。
@@ -307,7 +307,7 @@
 
 ## 10. Phase 3.3 收尾更新（2026-11-26）
 
-完整数据见 [`SM120_V2_PHASE3_2_3_3_REPORT_ZH.md`](SM120_V2_PHASE3_2_3_3_REPORT_ZH.md) §3.6、§4、§5、§8。
+完整数据见 [`SM120_V2_PHASE3_2_3_3_REPORT_ZH.md`](archive/SM120_V2_PHASE3_2_3_3_REPORT_ZH.md)) §3.6、§4、§5、§8。
 
 ### 10.1 DEF-17 短 CTA 路由
 - 分析 Suite 7 全部内核的 SASS：开销最高的全是无回边的逐元素内核（`elementwise_kernel<128,4>`、`vectorized_elementwise_kernel`，1.6–8.8 万个 CTA）。
@@ -360,7 +360,7 @@
 - 范围确认：非 root 进程中 Trap 处理程序补丁、Guardian 插桩、控制内存全部正常，只有 BAR0 驱逐脉冲失败（退化为等待内核结束，挂起 9–16 ms，结果仍正确）。
 - 修复：`xsched-bar0d` 代理。root 启动，只映射 Trap 寄存器与刷新寄存器所在的两页 BAR0，建 `root:<group> 0660` 的 `SOCK_SEQPACKET` socket 后降权为 `nobody`（`CapEff=0`、`NoNewPrivs=1`）；只接受 `PULSE` / `HELLO`，每连接令牌桶限流，单线程串行保证多进程脉冲不交错。客户端（`Sm120Arena`）先尝试直接映射，失败再连代理，`HELLO` 校验 PCI BDF，断线后自动重连。
 - 验证：非 root 5060 37/37、5080 50/50（`LLM-08` 24/24、双进程并发、压测、库与硬件特性、8 个生产算子比特一致）；故障注入（无代理、无权限、限流、接错 GPU、路径过长、运行中杀掉并重启代理）均按预期退化或恢复。开销：往返 4.5–12 µs，同会话 A/B 挂起延迟 +2–15 µs。
-- 详见 [`SM120_V2_PHASE3_4_DEF10_BAR0_PROXY_ZH.md`](SM120_V2_PHASE3_4_DEF10_BAR0_PROXY_ZH.md)。
+- 详见 [`SM120_V2_PHASE3_4_DEF10_BAR0_PROXY_ZH.md`](archive/SM120_V2_PHASE3_4_DEF10_BAR0_PROXY_ZH.md))。
 
 ### 10.10 Phase 3.4-2 多进程测试（2026-11-26）
 - **OBS-7 证实**：HP / LP 分为两个进程后，按请求挂起的 HP TPOT 两卡均为 solo 的 1.00×（单进程 1.02–1.07×），残余膨胀来自 GIL。
@@ -369,7 +369,7 @@
 - **DEF-26（已修复）**：全局 / 本地调度器在其执行线程上挂起 / 恢复队列，该线程无 CUDA 上下文；Lv3 `Reactivate()` 重新发射内核时 `PrepareLaunch` 断言失败。修复：Lv3 的 `Deactivate/Interrupt/Reactivate` 临时压入队列上下文。
 - **DEF-27（已缓解，开放）**：跨进程透明调度下 HP 在 LP 被驱逐期间继续发射，GPU 时间片切换若在 LP 线程束处于 Trap 处理程序时到达会超时（Xid 109 `CTX SWITCH TIMEOUT`，约 0.3%/次挂起），驱动恢复使两个进程都报 719。应用层“等驱逐确认再发射”（`req-lv3`）不触发。缓解：`XSCHED_SCHEDULER=GLB` 时默认走 Level-1（`XSCHED_SM120_GLB_LV3=1` 覆盖）。
 - **OBS-14**：RTX 5060 同时驱动桌面，两次 Lv3 多波次压测开始后约 1 s 内桌面图形进程（`ghostty` / `gnome-shell`）出现 Xid 31 MMU 故障，进程未崩溃；早先的旁观测试只覆盖计算上下文。
-- 详见 [`SM120_V2_PHASE3_4_MULTIPROCESS_ZH.md`](SM120_V2_PHASE3_4_MULTIPROCESS_ZH.md)。
+- 详见 [`SM120_V2_PHASE3_4_MULTIPROCESS_ZH.md`](archive/SM120_V2_PHASE3_4_MULTIPROCESS_ZH.md))。
 
 ### 10.11 DEF-27 根本修复：就绪门控（2026-11-26）
 - 机制：GLB 下客户端为每个 Idle→Ready 转换编号，该命令走发射线程并等待服务端确认；`SchedOperation` 携带 `ready_ack`（服务端已处理的该进程 Ready 数）；`xserver` 每轮先发挂起操作，其中挂起 Level-3 队列的进程等其 `OperationCompleteEvent`（有界 100 ms）后再放行其他进程（Level-1/2 挂起不等待）。Lv3 的挂起返回前已等到驱逐完成，所以 HP 不会在 LP 处于 Trap 时提交工作。
@@ -383,7 +383,7 @@
 
 ### 10.12 Phase 3.5：第一梯队（2026-11-26）
 
-完整报告：[`SM120_V2_PHASE3_5_TIER1_ZH.md`](SM120_V2_PHASE3_5_TIER1_ZH.md)；原理：原理文档 §3.5（DEF-31）、§5（DEF-30）、§5.1（DEF-09）、§5.2（DEF-29）、§7.3（DEF-32）。
+完整报告：[`SM120_V2_PHASE3_5_TIER1_ZH.md`](archive/SM120_V2_PHASE3_5_TIER1_ZH.md))；原理：原理文档 §3.5（DEF-31）、§5（DEF-30）、§5.1（DEF-09）、§5.2（DEF-29）、§7.3（DEF-32）。
 
 - **DEF-09（已完成）**：图展平（`shim/src/graph_flatten.cpp`）。实例化时拓扑排序、参数字节拷贝；修改即失效；`XSCHED_CUDA_GRAPH_FLATTEN`（0 / 1 默认 / 2）、`_MIN_US`（按首发时长）。整网捕获训练步 40 次重放 15 次挂起比特一致，挂起 P99 407 ms → 0.4–1.4 ms；DNN-07、HW-04 图内抢占。代价 OBS-17。
 - **DEF-29（已修复）**：`cuStreamWaitEvent(普通流, XQueue 事件)` 不再阻塞调用线程（`shim/src/event_bridge.cpp`）。Level-1 录制队列：record 发射后原生等待；Level-2/3：等待流提升为内部 Level-1 XQueue（继承优先级提示，随流排空销毁）。`XSCHED_CUDA_ASYNC_EVENT_WAIT=2` 不安全模式在挂起下 30/30 次损坏、无挂起 0/20（证明主机确认的必要性）。被否决的“GPU 等主机标志”设计与 `cuModuleLoadData` 的驱动锁死锁（gdb 栈确认）。
@@ -404,7 +404,7 @@
 
 ### 10.13 Phase 3.5 第二轮：透明部署流程（2026-11-27）
 
-完整报告：[`SM120_V2_PHASE3_5_TIER1_ZH.md`](SM120_V2_PHASE3_5_TIER1_ZH.md) §8。
+完整报告：[`SM120_V2_PHASE3_5_TIER1_ZH.md`](archive/SM120_V2_PHASE3_5_TIER1_ZH.md)) §8。
 
 - **DEF-36（已修复）**：自动 XQueue（`XSCHED_AUTO_XQUEUE=1`）为每个创建的流建队列，PyTorch 每进程预建 128 条池流 → 128 个 XQueue；`xserver` 每次挂起 LP 的全部 Level-3 队列，空闲队列也发 BAR0 脉冲（`Interrupt()` 只在最后一个内核不可 Trap 时跳过）。透明 vLLM `glb-lv3`：LP 1/11 批错误、HP E2E P50 79.8 ms（比 native 差）、门控超时。修复：流第一次提交时才建 XQueue（`XSCHED_AUTO_XQUEUE_LAZY`，默认开），空闲队列（发射线程已暂停、`cuStreamQuery` 空闲）不发脉冲。
 - **DEF-37（已修复）**：传统默认流上的工作永远绕过 XSched。shim 计数（新增导出 `XCudaShimStats`）显示 3B LP 的 46% 命令在默认流上，LP 挂起后仍与 HP 时间片轮转，HP 46 ms（独占 30.5）。修复：自动 XQueue 模式下默认流的异步工作转到每个上下文一个带 XQueue 的阻塞代理流（`XSCHED_AUTO_XQUEUE_LEGACY`，默认开）；57 个同步拷贝 / 置零 API 先排空阻塞 XQueue；应用一旦创建自己的阻塞流即退回原路径（传统流与阻塞流的隐式同步）。新测试 `test_auto_legacy_p35.py`（默认流 PyTorch：GEMM 链、整数 cumsum、`.item()`、pinned 拷贝、`wait_stream`、事件，挂起 / 恢复约 450 次，60 步全部一致）。修复后两个 vLLM 进程：HP E2E P50 29.9 ms（独占 30.5）、LP 吞吐 88–92%，两侧输出全部一致。

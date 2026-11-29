@@ -1,7 +1,7 @@
 # Phase 3.5：第一梯队——Level-3 的价值、CUDA Graph 图内抢占（DEF-09）、vLLM 与 7B 模型
 
 > 日期：2026-11-26 · 分支 `phase3-def20-production-testing` · 硬件：RTX 5060（本地，同时驱动桌面，驱动 595.99.02）、RTX 5080（共享服务器，无显示，驱动 580.95.05）
-> 配套：原理与实现细节见 [`SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md`](SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md) §5.1（图展平）、§5.2（跨流事件等待）、§5 末（按时长的短 CTA 路由）；缺陷台账 §10.12。
+> 配套：原理与实现细节见 [`SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md`](../SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md) §5.1（图展平）、§5.2（跨流事件等待）、§5 末（按时长的短 CTA 路由）；缺陷台账 §10.12。
 >
 > 结论：
 > 1. **Level-3 的价值边界已量化**（§2）。同一进程内、HP 走高优先级流时，只要 LP 内核留有 SM 空位，GPU 的共驻（co-residence，OBS-16）就让 native 的小 HP 请求已经很快（P99 0.3–1.8 ms）；此时 Level-3 多数情况下更低（5080 cuBLAS GEMM 0.89 → 0.45 ms，SDPA 0.46 → 0.32 ms），在部分占用的持久化 GEMM 上反而略高 0.1–0.4 ms（挂起本身的代价）。**LP 占满 SM 时**，native 的 HP P99 随 LP 内核时长线性增长（5060 12.7 / 26.6 ms，5080 4.0–19.4 ms），Level-3 保持在 **0.4–2.5 ms，与 LP 内核时长无关**。较大的 HP 请求（需要更多 SM）在 SDPA 上 native 6.5 / 2.7 ms → Level-3 2.6 / 1.2 ms（5060 / 5080）。Level-1（等在飞内核）在所有负载上都随 LP 内核时长线性增长（最长 370 ms）。
@@ -239,7 +239,7 @@ RTX 5080：
 - OBS-20 在最终构建的 5060 全量回归中未再出现（前两次全量回归共 3 次）。
 - 中间构建的回归（同一天）：5060 289/289（DEF-29 前）、294/295 × 2（OBS-20），5080 294/295（DEF-33）。
 
-证据：[`evidence/phase3_5_20261126/`](evidence/phase3_5_20261126/)（`README.md` 为索引）。
+证据：[`evidence/phase3_5_20261126/`](../evidence/phase3_5_20261126/)（`README.md` 为索引）。
 
 ## 8. 第二轮（2026-11-27）：打通透明部署流程，追溯遗留问题
 
@@ -350,7 +350,7 @@ Trap 引擎在安装前已经校验驱动的处理程序布局（内部导出表
 
 5060 上的失败都带显示 GPU 的 Xid 109（DEF-40 / OBS-14：回归在桌面 GPU 上显式放行了脉冲），复跑全部通过。最后一次 5060 回归中桌面进程（浏览器）出现 Xid 31：用户正在使用桌面时放行脉冲会打到桌面程序，本地回归环境已取消放行。共享 5080 上另一用户的作业在回归期间多次出现：守护脚本在开始前等待 GPU 空闲，运行中一旦出现外来作业即停止本测试，DEF-40 同时在约 100 ms 内暂停脉冲。三次“停止”都发生在测试打印 PASS 之后：是本测试进程退出、上下文拆除时 `nvidia-smi` 仍短暂列出它（名称为 `[No data]`、`/proc` 中已不存在），守护脚本误判为外来作业；已修正（已离开 `/proc` 的进程不算新作业），复跑通过。
 
-证据：[`evidence/phase3_5_round2_20261127/`](evidence/phase3_5_round2_20261127/)。
+证据：[`evidence/phase3_5_round2_20261127/`](../evidence/phase3_5_round2_20261127/)。
 
 ### 8.8 OBS-20 查明：测试中的流竞争（T-29）
 

@@ -2,7 +2,7 @@
 
 > 适用代码：分支 `phase3-def20-production-testing`（`7d1da87` 及之后）。
 > 本文把系统中每一个机制讲到“为什么这样设计、具体怎么实现、有哪些参数、实测代价是多少”。v2.2.1 中未改变的底层细节（代码洞定位、79 条手写指令逐条编码、各 Cave 的逐条指令流）以 [`SM120_V2_COMPLETE_TECHNICAL_MANUAL_ZH.md`](SM120_V2_COMPLETE_TECHNICAL_MANUAL_ZH.md) 为准，本文给出它们的原理摘要并指明出处；Phase 3 中修正或新增的部分在本文完整展开。
-> 配套文档：开发与探索过程见 [`SM120_V2_PHASE3_EXPLORATION_REVIEW_ZH.md`](SM120_V2_PHASE3_EXPLORATION_REVIEW_ZH.md)；缺陷台账见 [`SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md`](SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md)。
+> 配套文档：开发与探索过程见 [`SM120_V2_PHASE3_EXPLORATION_REVIEW_ZH.md`](archive/SM120_V2_PHASE3_EXPLORATION_REVIEW_ZH.md))；缺陷台账见 [`SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md`](SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md)。
 
 ---
 
@@ -397,7 +397,7 @@ arena 随更大的内核增长，旧 arena 被替换后原来永不释放。`Cud
 
 ## 8. 非 root 抢占：`xsched-bar0d`
 
-完整设计与安全模型见 [`SM120_V2_PHASE3_4_DEF10_BAR0_PROXY_ZH.md`](SM120_V2_PHASE3_4_DEF10_BAR0_PROXY_ZH.md)。要点：
+完整设计与安全模型见 [`SM120_V2_PHASE3_4_DEF10_BAR0_PROXY_ZH.md`](archive/SM120_V2_PHASE3_4_DEF10_BAR0_PROXY_ZH.md))。要点：
 
 - **范围确认**：非 root 进程中 Trap 处理程序打补丁、Guardian 插桩、控制内存全部正常，只有脉冲需要 root。
 - **代理**：root 启动，只 `mmap` 两页 BAR0（`0x9000` 与 `0x424000`），建 `root:<group> 0660` 的 `SOCK_SEQPACKET` socket（`/run/xsched/bar0-<bdf>.sock`），然后 `setgroups(0)`、`setgid/setuid(nobody)`、`no_new_privs`。只接受 `PULSE` 与 `HELLO`；每连接令牌桶（5000 次/s、突发 64）；单线程事件循环串行化所有进程的脉冲。

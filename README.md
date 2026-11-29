@@ -7,7 +7,7 @@
 > **📌 Phase 3.4-2 多进程测试（2026-11-26）**：HP / LP 分为两个进程后按请求挂起的 TPOT 为 solo 的 1.00×；XSched 透明跨进程调度 LP 71–78%。修复 DEF-26（调度器线程无上下文）、DEF-28（`xserver` 残留 IPC 队列），修复 DEF-27（跨进程 Lv3 与上下文切换冲突，Xid 109：就绪门控，GLB 下默认开启）。见 [多进程文档](doc/SM120_V2_PHASE3_4_MULTIPROCESS_ZH.md)。
 > 请先阅读：[Phase 3.2/3.3 报告](doc/SM120_V2_PHASE3_2_3_3_REPORT_ZH.md) · [阶段总结与规划](doc/SM120_V2_PHASE3_SUMMARY_AND_ROADMAP_ZH.md) · [缺陷台账](doc/SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md) · [Phase 3 测试报告](doc/SM120_V2_PHASE3_PRODUCTION_OPS_GROUNDED_TESTS_ZH.md)
 
-面向 **NVIDIA Blackwell (`sm_120`)** 架构的用户端透明细粒度硬件抢占与调度系统（基于上海交通大学 IPADS 实验室 [XSched](xsched/docs/xsched-osdi25.pdf) 框架扩展，仅用于学术研究）。
+面向 Blackwell (`sm_120`) 架构的用户端透明细粒度硬件抢占与调度系统（基于 [XSched](xsched/docs/xsched-osdi25.pdf) 框架扩展，仅用于学术用途，不用于商用）。
 
 本仓库已全面完成 **v2 极简通用架构重构**，在**不修改任何 CUDA 内核源码**、**不依赖幂等性假设**的前提下，实现了跨 `RTX 5080`（`GB203`, 84 SMs, Driver `580.95.05`, CUDA 12.9）与 `RTX 5060`（`GB206`, 30 SMs, Driver `595.99.02`）的硬件 Trap 级空间抢占、零脉冲原位状态恢复与 Context 级 CILP 抢占。
 
