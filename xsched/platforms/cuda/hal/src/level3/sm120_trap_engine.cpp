@@ -3340,14 +3340,16 @@ bool Sm120StreamContext::ArmPreemptLocked(Sm120PreemptMode mode)
     Driver::StreamSynchronize(ctrl_op_stream_);
     SetStage(5);
 
+    // R2-37: DEFAULT OFF (-1). The short settle (R2-30) corrupted a real model LP (GLB perplexity test S9-ppl:
+    // 5-10 wrong LP iterations per run on the RTX 5080; bisected to this change), although ~1.96M synthetic
+    // suspensions were clean: a warp that has left Cave 1 but is still in the trap-handler epilogue can miss the
+    // pulse, so its CTA is evicted only partly. Kept as an experiment only (>= 0 = guard in us). The earlier
+    // "single stream only" condition came from an invalid A/B (the env var never reached the process, v59).
     static const int64_t settled_guard_us = [] {
-        int64_t v = 5;
+        int64_t v = -1;
         GetEnvInt64("XSCHED_SM120_SETTLED_RESTORE_GUARD_US", v);   // < 0: always the full 30 + poll + 30 us
         return v;
     }();
-    // Only with a single Level-3 stream in this context: with several, the 30 us settles also let other
-    // streams' restoring warps leave the handler before this pulse (vLLM GLB with 4 LP streams: TTFT 3.0 ->
-    // 3.5 ms and +22% pulses without this condition, v59).
     // Not for MPS clients either: other clients share the hardware context, so their pulses can still trap
     // this stream's restoring warps (worst case only a missed pulse, but keep the conservative settle).
     if (was_mode5_restore && restore_settled_at_read && settled_guard_us >= 0 && engine_->StreamCount() <= 1 &&
