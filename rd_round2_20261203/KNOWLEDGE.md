@@ -400,3 +400,11 @@ R2-22 中新旧保护的取舍，是在病态的持续高频挂起（每 1–2 m
 | 困惑度 LP，GLB，默认（`fence`） | 1 | 通过，LP 0 错 |
 
 全部 0 Xid。最终默认在两种不同规模的 Blackwell 消费卡上都对真实模型逐位正确。【实测】
+
+**R2-43（FECS 细粒度标签的权限判定只有一行，可用自建模块放开；5080 驱动情况）**
+
+- **代码**：`open-gpu-kernel-modules-595.99.02/src/nvidia/src/kernel/gpu/gr/fecs_event_list.c` 绑定事件缓冲时 `bKernel = privLevel >= RS_PRIV_LEVEL_KERNEL; bSelectLOD = bKernel;`，只有 `bSelectLOD` 为真时才按请求的级别（FULL / COMPAT / CUSTOM）选择标签，否则固定为 SIMPLE。只有 DEBUG / DEVELOP 构建才对所有客户端放开。我们的读取器（`probes/fecs_reader_rd.c`）请求的是 FULL（`lod = 0`），但作为 root 用户态客户端被降为 SIMPLE，所以看不到 FE_ACK_CTAP / FE_ACK_CILP。另外，记录分发时对非内核绑定还会把 `userInfo == 0`（内核 context）的记录做脱敏，不影响本进程自己的 context。
+- **位置**：这段逻辑在 CPU 侧 RM（`nvidia.ko`）执行，不经 GSP 固件，所以把这一行改为 `bKernel || bAdmin` 就能让 root 客户端拿到 FULL 级别标签。
+- **5080 现状**（只读检查）：开源模块 580.95.05（`Dual MIT/GPL`，DKMS 安装在 `updates/dkms`），内核 6.17.0-40，内核头文件已在；`nvidia` 被 `nvidia_uvm`、`nvidia_modeset`（再被 `nvidia_drm`）引用，`nvidia-persistenced` 在运行；`kernel.panic = 0`、`kernel.panic_on_oops = 0`（崩溃后不会自动重启）。替换模块需要卸下整套驱动，必须在 GPU 完全无人使用时进行；可恢复的做法见总结 §9.2。
+- **状态**：用户已有条件地授权（可恢复，且 5080 上没有其他用户和任务）；12-04 03:30 条件不满足，未执行。【代码 + 只读检查】
+
