@@ -23,6 +23,7 @@
 | P3-c 长 CTA 尾延迟 | 已知局限（R2-20） |
 | 最终构建 full 回归 | 291 / 291（v56，R2-29） |
 | 单流挂起时延 | 5080 p50 132 → 80 µs、p99 160 → 104 µs（R2-30，`XSCHED_SM120_SETTLED_RESTORE_GUARD_US`） |
+| 最终构建浸泡 | 约 196 万次挂起、181 万次脉冲，0 错、0 Xid（v61，R2-31） |
 | P3-f 只排空 + cluster launch control 缺陷 | FP8 rowwise + 对端 3 / 360 错 → CLC 内核走 Level-1（`lv1_clc`，R2-25） |
 | P2-c Cluster 级排空 | 分析：需要 cluster 共识的 Guardian，暂缓 |
 | P2-d 极大网格 | 维持 F 阶段结论，暂缓 |
