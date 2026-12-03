@@ -622,6 +622,7 @@ Sm120TrapEngine::~Sm120TrapEngine()
         }
         helper_mod_ = nullptr;
         cond_clear_fn_ = nullptr;
+        cond_clear_ctas_fn_ = nullptr;
     }
 }
 
@@ -660,6 +661,42 @@ bool Sm120TrapEngine::LoadHelperModule()
         "    st.global.cg.u64 [%rd1 + 16], %rd0;\n"
         "    st.global.cg.u64 [%rd1 + 24], %rd0;\n"
         "DONE:\n"
+        "    ret;\n"
+        "}\n"
+        // R2-27: conditional clear of the CTA state entries [0, p_n) after a restore wave, launched right
+        // before sm120_cond_clear_hdr (so cmd is read before the header is cleared). Same condition: only if
+        // cmd is still 6 or 2, i.e. the head kernel's restore relaunch completed without a Preempt #2, so
+        // every entry of this round has been consumed. Entries of State C CTAs that never launched (a CTA
+        // cancelled through cluster launch control, R2-25) would otherwise stay stale until the next
+        // ResetControlSync and make a later replay re-run a completed CTA. Grid-stride, 16 B per entry.
+        ".visible .entry sm120_cond_clear_ctas(.param .u64 p_ctrl, .param .u32 p_n) {\n"
+        "    .reg .u64 %rd<5>;\n"
+        "    .reg .u32 %r<8>;\n"
+        "    .reg .pred %p<3>;\n"
+        "    ld.param.u64 %rd1, [p_ctrl];\n"
+        "    ld.param.u32 %r1, [p_n];\n"
+        "    ld.global.cg.u32 %r2, [%rd1];\n"
+        "    setp.eq.u32 %p0, %r2, 6;\n"
+        "    setp.eq.u32 %p1, %r2, 2;\n"
+        "    or.pred %p0, %p0, %p1;\n"
+        "    @!%p0 bra CDONE;\n"
+        "    mov.u32 %r3, %ctaid.x;\n"
+        "    mov.u32 %r4, %ntid.x;\n"
+        "    mov.u32 %r6, %tid.x;\n"
+        "    mad.lo.u32 %r3, %r3, %r4, %r6;\n"
+        "    mov.u32 %r5, %nctaid.x;\n"
+        "    mul.lo.u32 %r5, %r5, %r4;\n"
+        "    mov.u64 %rd0, 0;\n"
+        "    add.u64 %rd4, %rd1, 80;\n"
+        "CLOOP:\n"
+        "    setp.ge.u32 %p2, %r3, %r1;\n"
+        "    @%p2 bra CDONE;\n"
+        "    mul.wide.u32 %rd2, %r3, 16;\n"
+        "    add.u64 %rd3, %rd4, %rd2;\n"
+        "    st.global.cg.v2.u64 [%rd3], {%rd0, %rd0};\n"
+        "    add.u32 %r3, %r3, %r5;\n"
+        "    bra CLOOP;\n"
+        "CDONE:\n"
         "    ret;\n"
         "}\n"
         // H-03' pulse hold: wait until *flag >= token (host-mapped), at most p_max_ns (%globaltimer).
@@ -702,6 +739,9 @@ bool Sm120TrapEngine::LoadHelperModule()
         return false;
     }
     if (Driver::ModuleGetFunction(&hold_fn_, helper_mod_, "sm120_hold") != CUDA_SUCCESS) hold_fn_ = nullptr;
+    if (Driver::ModuleGetFunction(&cond_clear_ctas_fn_, helper_mod_, "sm120_cond_clear_ctas") != CUDA_SUCCESS) {
+        cond_clear_ctas_fn_ = nullptr;
+    }
     return true;
 }
 
@@ -2099,6 +2139,7 @@ static std::atomic<uint64_t> g_fence_settles{0};   // pulses delayed by the fenc
 static std::atomic<uint64_t> g_fence_resettles{0}; // re-check fence found the context switched out again (K-80)
 static std::atomic<uint64_t> g_hb_gates{0};        // pulses released by the heartbeat streak (K-82)
 static std::atomic<uint64_t> g_hb_timeouts{0};
+static std::atomic<uint64_t> g_restore_cta_clears{0};   // R2-27: conditional CTA-state clears enqueued
 static std::atomic<uint64_t> g_starvation_fallbacks{0};   // round 2: head-kernel age starvation guard fallbacks
 static std::atomic<uint64_t> g_switched_skips{0};  // round 2 P1-b: pulses skipped by XSCHED_SM120_SWITCHED_DRAIN     // heartbeat streak not seen in time -> fence fallback
 static std::atomic<uint64_t> g_arena_maps{0};      // N2: lazy arena backing commits
@@ -3674,6 +3715,20 @@ bool Sm120StreamContext::EnqueuePostRestoreClear(CUstream stream)
     if (ctrl_dev_ == 0) return false;
     ScopedCudaCtx guard(ctx_);
 
+    // R2-27: clear the CTA state entries first (reads cmd before the header clear below resets it).
+    static const bool clear_ctas = GetEnvOption("XSCHED_SM120_RESTORE_CLEAR_CTAS", true);
+    CUfunction fn_ctas = engine_->CondClearCtasFunc();
+    const uint32_t n_ctas = static_cast<uint32_t>(std::min(dirty_ctas_, ctrl_cta_cap_));
+    if (clear_ctas && fn_ctas != nullptr && n_ctas > 0) {
+        CUdeviceptr dev_arg = ctrl_dev_;
+        uint32_t n_arg = n_ctas;
+        void *cparams[] = { &dev_arg, &n_arg };
+        const uint32_t blocks = std::min<uint32_t>(256u, (n_ctas + 2047u) / 2048u);
+        if (Driver::LaunchKernel(fn_ctas, std::max(blocks, 1u), 1, 1, 256, 1, 1, 0, stream, cparams, nullptr) ==
+            CUDA_SUCCESS) {
+            g_restore_cta_clears.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
     CUfunction fn = engine_->CondClearFunc();
     if (fn != nullptr) {
         // Launch 1-thread GPU-native conditional clear (~2 us, strictly ordered on stream):

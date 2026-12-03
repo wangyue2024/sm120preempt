@@ -136,6 +136,7 @@ public:
     CUcontext Context() const { return ctx_; }
     const Sm120Arena &Arena() const { return arena_; }
     CUfunction CondClearFunc() const { return cond_clear_fn_; }
+    CUfunction CondClearCtasFunc() const { return cond_clear_ctas_fn_; }   // R2-27
 
     /// DEF-38 (Phase 3.5): context-wide pulse gate. The BAR0 pulse is GPU-wide: all warps of an SM
     /// trap together and each reads the cmd of its own queue. With several Level-3 queues in one
@@ -189,6 +190,7 @@ private:
     Sm120Arena arena_;
     CUmodule helper_mod_ = nullptr;
     CUfunction cond_clear_fn_ = nullptr;
+    CUfunction cond_clear_ctas_fn_ = nullptr;   // R2-27: conditional clear of CTA state entries after a restore
     std::mutex mu_;
     std::mutex pulse_mu_;
     std::mutex streams_mu_;

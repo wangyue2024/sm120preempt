@@ -461,6 +461,7 @@ cuMemcpy2DAsync_v2(&c, ctrl_op_stream_);
 - `Sm120PreemptMode::kDrainOnly`、`kCmdDrainOnly = 3`。`ArmPreemptLocked` 对它不提交 arena、不做租户检查（不发脉冲，碰不到别人），写 `cmd = 3`；`PreemptStream` 不取上下文 / 主机级脉冲锁（只写本流控制头，R2-04），不启动保持内核、不做栅栏、不发脉冲；`ConfirmPreemptLocked` 只等运行中的 CTA 跑完，不发恢复脉冲；`PreemptBatch` 只在批量中有非只排空成员时才发脉冲。恢复由 `PrepareRestore` 写 `cmd = 6`（非 `kEarlyExit` 的模式都映射为 Mode 5 恢复；没有 B 状态时等同重放）：已完成的 CTA（state 0）在入口跳过，排空的 CTA（state 2）重跑并在启动时把自己的状态清零（R2-25 更正：此前写作 Mode 1 重放 `cmd = 2`）。
 - Guardian（`sm120_guardian.cpp`）：原来对 mbarrier 内核完全不插桩（R2-02）；只排空开启时照常前置 Guardian（它在内核自身代码之前运行，只用入口寄存器与 0 号屏障，不触碰 mbarrier / TMA 状态），记录仍标 `has_hw_mbarrier`。
 - **例外：cluster launch control 内核不走只排空**（R2-25）。内核里有 `UGETNEXTWORKID`（`clusterlaunchcontrol.try_cancel`，低 12 位 `0x3ca`）时，Guardian 不插桩，路由 `lv1_clc` 到 Level-1 边界（`XSCHED_SM120_CLC_DRAIN=1` 恢复只排空，仅供实验）。原因：运行中的 CTA 会取消尚未启动的 CTA、接手它的 tile。重放时被取消的 C 状态 CTA 从不启动，其状态项不会被清零；之后同一流上另一个非幂等内核的重放，会把这些编号上已完成的 CTA 再跑一遍（5080：FP8 rowwise + 对端 3 / 360 错）。这类内核是持久化的，只排空本来也没有时延收益。
+  - **防御**（R2-27）：恢复波次结束后，新辅助内核 `sm120_cond_clear_ctas` 在 cmd 仍为 6 / 2 时清零 CTA 状态项，消除任何来源的陈旧项（默认开，5080 回归、时延与 vLLM 不变）。但 CLC 内核走只排空还有另一种与陈旧状态无关的失败（同一进程每次重放都错），所以这类内核仍必须走 Level-1。
   - **直接证据**（R2-26）：新诊断 `XSm120DebugStaleCtaStates` 检查“流空闲时 CTA 状态项全为零”这一不变量。旧行为约 25% 的运行留下陈旧项（最多 2,704 个），伴随 FP8 40 / 40 或对端 61 / 61 全错；修复后，以及 cuDNN 只排空、mbar + Mode 5 混合下都为零。回归项 `SYN-fp8-clc-peer`、`SYN-cudnn-drain-peer`（`--stale-scan`）。
 - 队列（`cuda_queue.cpp`）：路由 `lv3_drain`（`kRouteLv3DrainOnly`），命令标志 `CudaKernelCommand::drain_only`；`SelectSm120Mode` 对它返回 `kDrainOnly`，Level-2 的 Deactivate 同样不用 Mode 1。**在途保护**：挂起模式按最后提交的内核选择，但同一流中更早的只排空内核可能仍在运行（流内按序执行）——每次发射只排空内核后记录一个事件，事件未完成时（`DrainOnlyInFlight()`）整个挂起按只排空处理，防止排在其后的普通内核选中 Mode 5 而驱逐仍在运行的 mbarrier 内核。
 - 开关 `XSCHED_SM120_MBARRIER_DRAIN`（默认 1；0 = 恢复 Level-1 边界）；计数 `XSm120DrainOnlyRounds()`。
@@ -602,6 +603,7 @@ cuMemcpy2DAsync_v2(&c, ctrl_op_stream_);
 | `XSCHED_SM120_PULSE_LOG` | 未设置 | 脉冲日志（含 BAR0 PTIMER） | §3.12 |
 | `XSCHED_SM120_EVICT_STATS` | 0 | 驱逐统计（逐轮记录） | §3.12 |
 | `XSCHED_SM120_MBARRIER_DRAIN` | **1**（第二轮） | 硬件 mbarrier / TMA 内核只排空；0 = Level-1 边界 | §3.13 |
+| `XSCHED_SM120_RESTORE_CLEAR_CTAS` | 1（第二轮） | 恢复波次后（cmd 仍为 6 / 2 时）清零 CTA 状态项，防止未启动的 C 状态 CTA 留下陈旧项；0 = 关闭 | §3.13 |
 | `XSCHED_SM120_CLC_DRAIN` | 0（第二轮） | 1 = cluster launch control（`UGETNEXTWORKID`）内核也走只排空（实验用，会重现 R2-25）；默认走 Level-1 边界（路由 `lv1_clc`） | §3.13 |
 | `XSCHED_SM120_ARENA_IDLE_RELEASE_MS` | 2000（第二轮） | 空闲流释放 arena 物理内存；0 = 关闭 | §3.8 |
 | `XSCHED_SM120_SWITCHED_DRAIN` | **1**（第二轮） | 挂起开始时本 context 不驻留（栅栏等过 ≥ 20 µs）就不发脉冲、只排空；0 = 门控后发脉冲 | §3.14 |
@@ -684,7 +686,8 @@ cuMemcpy2DAsync_v2(&c, ctrl_op_stream_);
 | mbarrier / TMA、Cluster、协作内核 | **mbarrier / TMA 已改为只排空**（第二轮，§3.13）；cluster launch control 的动态持久化内核（如 FP8 rowwise `_scaled_mm`）不能部分排空（R2-25），走 Level-1 边界；Cluster 不能直接套用（同一 cluster 会分裂而挂死），且调研的约 40 种算子无一使用 cluster；协作内核只排空无收益 | Cluster 需要按 launch 的 CAS 共识 Guardian（约 1–2 周）；持久化内核需要 tile 调度器配合 |
 | 极大网格恢复成本（每次挂起 +2–4 ms / 百万 CTA） | 饥饿保护保证活性 | “只重发未完成部分”通用形态不可行：较小网格会改变 gridDim，grid-stride 循环会算错，而 gridDim 是常量 bank 操作数、无法逐点改写；只对不读 gridDim 的一维内核可行（R2-24） |
 | 饥饿保护的 HP / LP 取舍 | 第二轮改为按头部内核年龄判定 + 只等头部内核（§3.15）：HP 尾延迟有界，LP 活性有保证；病态高频挂起下 LP 吞吐低于旧保护 | 按工作负载调 `XSCHED_SM120_STARVATION_MS`；可考虑按 LP 实际份额自适应 |
-| 恢复波次后未启动的 C 状态 CTA 留下陈旧状态项 | 已知唯一触发途径（CLC）已规避（R2-25） | 防御：头部内核重放后清零它的状态项 |
+| 恢复波次后未启动的 C 状态 CTA 留下陈旧状态项 | **已加防御**：头部内核重放后由 `sm120_cond_clear_ctas` 有条件地清零（cmd 仍为 6 / 2 时才清，`XSCHED_SM120_RESTORE_CLEAR_CTAS`，默认 1；R2-27） | 结案 |
+| CLC 内核只排空时的第二种失败模式（同一进程每次重放都错，与陈旧状态无关） | 默认走 Level-1 已规避 | 机理待查（R2-27） |
 | 桌面卡上长 CTA（数毫秒以上）约 1% 挂起的约 22 ms 尾延迟 | 图形 context 分时导致脉冲落空，要等补发的 15 ms 停滞阈值；5080（无显示）上 p99 151 µs；缩短阈值会增加脉冲，桌面卡上出现过 Xid 109（R2-20） | 只对“恢复中被脉冲”的轮次做定向补发 |
 | 图展平 CPU 代价（约 5%） | 可接受 | 实例化时插桩（约 2 周），优先级低 |
 | 多租户挂起时延（约等于等自己的时间片） | 机制固有；第二轮“切出即只排空”去掉了这类挂起中 82–100% 的脉冲而时延不变 | 跨进程可考虑 TSG 方式 |

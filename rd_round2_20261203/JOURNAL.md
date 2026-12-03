@@ -16,3 +16,5 @@
 - **12-04 01:40–03:10 CST** v51：FP8 rowwise 只排空 + 对端 1 / 60 错 → v52 隔离（不是陷入后返回，是部分排空 + 重放）→ nvdisasm 发现 CUTLASS sm120 FP8 内核用 cluster launch control（UGETNEXTWORKID）+ setmaxnreg → 机理：被 CLC 取消的 C 状态 CTA 状态项不清零 → 修复：CLC 内核走 Level-1（R2-25）；更正 R2-01（只排空恢复实际用 cmd 6）。启动 v53（修复验证 ×3、旧行为复现 ×2、cuDNN / mbar + 对端、quick 回归）。
 - **12-04 03:10–05:00 CST** v53：修复 0 / 450；旧行为 0 / 300 未重现 → 改为直接检查不变量（空闲流 CTA 状态全零）：新导出 XSm120DebugStaleCtaStates + --stale-scan；5060：旧行为 4 组中约 25% 的运行出现陈旧项（最多 2,704），伴随 FP8 40 / 40 或对端 61 / 61 全错；修复 / cuDNN / mbar 混合均为 0（R2-26）。新增 SYN-fp8-clc-peer、SYN-cudnn-drain-peer；启动 v54。
 - **12-04 05:00–07:00 CST** v54（5080）：旧行为两组 1 / 100、7 / 100 的运行有陈旧项（最多 3,928），1 / 100 错；修复 0 / 200、0 陈旧；新回归项通过，quick 回归全过（2 项失败为有意的旧行为对照）。P3-f 结案。
+- **12-04 07:00–08:10 CST** R2-27：实现恢复后有条件清零 CTA 状态项（sm120_cond_clear_ctas，默认开）；5060：CLC_DRAIN=1 下陈旧项归零，但 2 / 3 组仍 40 / 40 错 → CLC 只排空存在与陈旧状态无关的第二种失败模式（机理待定），更加确认 CLC 内核必须走 Level-1。启动 v55（quick 回归 + vLLM 3B + race + CLC_DRAIN=1 对照）。
+- **12-04 08:10–10:00 CST** v55（5080）：开清零后 139 / 139、0 Xid，竞态 / vLLM 无回退；CLC_DRAIN=1 加清零 0 / 200。R2-27 清零默认开。
