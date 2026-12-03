@@ -12,7 +12,7 @@
 |---|---|---|
 | 硬件 mbarrier / TMA 内核只能在内核边界挂起（cuDNN 注意力同步挂起 9.4 ms） | **只排空**：新命令字 `cmd = 3`。新 CTA 在 Guardian 处退出，运行中的 CTA 不被陷入；cuDNN 融合注意力 **9.4 → 0.36 ms**，自写 mbarrier + TMA 内核 12–14 → 1.2 ms | R2-01 – R2-04、R2-07、R2-11 |
 | 有外来 context 时，每次挂起都要门控并发脉冲 | **切出即只排空**：挂起开始时本 context 不驻留就不发脉冲；两卡脉冲 −82 % – −100 %，时延不变 | R2-05、R2-06、R2-12 |
-| Level-3 arena 常驻显存 | **空闲释放**：2 s 未被挂起的流释放物理内存（测试中 234 → 78 MiB）；vLLM 中 arena 属于工作集，不变 | R2-16、R2-17 |
+| Level-3 arena 常驻显存 | **空闲释放**（可选）：2 s 未被挂起的流释放物理内存（测试中 234 → 78 MiB）；vLLM 中 arena 是工作集，不变。代码审查后改为**默认关闭**：修复了恢复窗口缺陷，但长时间挂起后紧接兄弟流挂起的场景会出现 Xid 109 | R2-16、R2-17、R2-35 |
 | 饥饿保护（OBS-23）在在途队列深时误判，p99 0.3–0.5 s | **按设备端头部内核年龄判定，只等头部内核**：5080 单租户 p99 319 ms → **156 µs**，繁忙对端 553 → 30 ms，K-109 场景 8.8 → 2.0 ms；LP 只保证活性 | R2-19、R2-21、R2-22 |
 | “多租户时切回后几乎驱逐不到 CTA”机理不明 | **结案**：切回后恢复的 warp 能正常驱逐（长 CTA 对照中每轮驱逐量与单租户相同）；驱逐不到，是因为当时本 context 没有在途 CTA | R2-18 |
 | 新发现：FP8 rowwise GEMM 走只排空时偶发算错（5080 3 / 360） | 根因：Blackwell cluster launch control（`UGETNEXTWORKID`）。动态持久化内核在部分排空 + 逐 CTA 重放时不安全；**这类内核改走 Level-1**（`lv1_clc`），之后 0 / 650 错 | R2-23、R2-25、R2-26 |
@@ -38,7 +38,7 @@
 |---|---|---|
 | 只排空（`kDrainOnly`、`cmd = 3`、`DrainOnlyInFlight`、路由 `lv3_drain`） | `sm120_trap_engine.{h,cpp}`、`sm120_guardian.cpp`、`cuda_queue.{h,cpp}` | 开（`XSCHED_SM120_MBARRIER_DRAIN=1`） |
 | 切出即只排空（`ResidencyFence(allow_skip)`、`kFenceSkipPulse`） | `sm120_trap_engine.cpp` | 开（`XSCHED_SM120_SWITCHED_DRAIN=1`） |
-| arena 空闲释放（`ReleaseIdleArenaLocked`、`ReleaseIdleArenas`） | `sm120_trap_engine.{h,cpp}` | 开（2000 ms） |
+| arena 空闲释放（`ReleaseIdleArenaLocked`、`ReleaseIdleArenas`） | `sm120_trap_engine.{h,cpp}` | **关**（可选；R2-35） |
 | 饥饿保护：头部内核年龄判定（`StarvedLocked`）+ 只等头部内核（`head_event_`） | `sm120_trap_engine.cpp`、`cuda_queue.cpp` | 开（8 次挂起且 200 ms） |
 | CLC 内核走 Level-1（`BinaryHasClusterLaunchControl`、路由 `lv1_clc`） | `sm120_guardian.cpp`、`cuda_queue.cpp` | 开（`XSCHED_SM120_CLC_DRAIN=0`） |
 | 恢复后有条件清零 CTA 状态（`sm120_cond_clear_ctas`） | `sm120_trap_engine.cpp` | 开 |
@@ -53,7 +53,7 @@
 | `XSCHED_SM120_MBARRIER_DRAIN` | 1 | mbarrier / TMA 内核只排空；0 = 内核边界 |
 | `XSCHED_SM120_CLC_DRAIN` | 0 | 1 = cluster launch control 内核也走只排空（**仅实验用，会出错**） |
 | `XSCHED_SM120_SWITCHED_DRAIN` | 1 | 挂起开始时本 context 不驻留就只排空、不发脉冲 |
-| `XSCHED_SM120_ARENA_IDLE_RELEASE_MS` | 2000 | 空闲流释放 arena 物理内存；0 = 关闭 |
+| `XSCHED_SM120_ARENA_IDLE_RELEASE_MS` | **0** | 可选：空闲流释放 arena 物理内存（R2-35 起默认关闭） |
 | `XSCHED_SM120_STARVATION_LIMIT` / `_MS` | 8 / 200 | 饥饿保护：同一头部内核至少多少次挂起、持续多久才触发 |
 | `XSCHED_SM120_STARVATION_HEAD_WAIT_MS` | 2000 | 触发时只等头部内核的上限；0 = 等全部在途 |
 | `XSCHED_SM120_STARVATION_LEGACY` | 0 | 1 = 旧 OBS-23 保护（LP 吞吐优先） |

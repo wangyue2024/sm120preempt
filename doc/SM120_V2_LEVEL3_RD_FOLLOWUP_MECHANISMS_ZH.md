@@ -404,7 +404,7 @@ cuMemcpy2DAsync_v2(&c, ctrl_op_stream_);
 1. 第一次需要 arena 时 `cuMemAddressReserve` 预留一段虚拟地址（默认 32 GiB，`XSCHED_SM120_ARENA_RESERVE_GB`），**arena 地址从此不变**——布局、内核到 arena 的映射、陷入处理程序都不用改；只记录所需的最大字节数 `arena_need_`。
 2. **挂起被武装时**（`ArmPreemptLocked` 写 cmd 之前）若已映射的字节 < 需求，按分配粒度 `cuMemCreate` → `cuMemMap` → `cuMemSetAccess` 补足（`arena_chunks_` 记录每段句柄）；提交失败则这次挂起不发脉冲、退为 Level-1 边界（安全），最多警告 3 次。
 3. 空闲裁剪（MEM-1）改为释放物理内存、保留预留地址；析构时解除映射、释放、`cuMemAddressFree`。
-4. **空闲释放**（第二轮 P2-a）：流在 `XSCHED_SM120_ARENA_IDLE_RELEASE_MS`（默认 2000）内未被武装挂起、且不持有已驱逐现场时，释放物理内存（本流同步时，或同一 context 其他流挂起时以 `try_lock` 扫描）；计数 `XSm120ArenaIdleReleases`。vLLM 中有 arena 的流每次 HP 请求都会被挂起，arena 属于工作集，不受影响（R2-17）。
+4. **空闲释放**（第二轮 P2-a，**R2-35 起默认关闭**）：设置 `XSCHED_SM120_ARENA_IDLE_RELEASE_MS`（例如 2000）后，流在这段时间内未被武装挂起、也没有在途工作时，释放物理内存（本流同步时，或同一 context 其他流恢复时以 `try_lock` 扫描）。审查发现恢复窗口缺陷，已修复，但长时间挂起后紧接兄弟流挂起的场景仍会出现 Xid 109，所以默认关闭；计数 `XSm120ArenaIdleReleases`。vLLM 中有 arena 的流每次 HP 请求都会被挂起，arena 属于工作集，不受影响（R2-17）。
 
 `XSCHED_SM120_ARENA_LAZY`（**12-03 起默认 1**）；0 恢复提前分配。显存统计 `XSm120MemStats(&ctrl, &arena, &retired, &streams)`。arena 仍会在第一次挂起时提交（约 160–228 MiB），但那已在 vLLM 定好 KV 之后。后续可让同一 context 的流共享 arena（需全局槽位分配）。
 
@@ -607,7 +607,7 @@ cuMemcpy2DAsync_v2(&c, ctrl_op_stream_);
 | `XSCHED_SM120_RESTORE_CLEAR_CTAS` | 1（第二轮） | 恢复波次后（cmd 仍为 6 / 2 时）清零 CTA 状态项，防止未启动的 C 状态 CTA 留下陈旧项；0 = 关闭 | §3.13 |
 | `XSCHED_SM120_SETTLED_RESTORE_GUARD_US` | 5（第二轮） | 单流 context 中上次恢复在读控制头时已完成：挂起前只等这么久 + 一次检查（否则 30 + 轮询 + 30 µs）；< 0 = 关闭 | §3.1 |
 | `XSCHED_SM120_CLC_DRAIN` | 0（第二轮） | 1 = cluster launch control（`UGETNEXTWORKID`）内核也走只排空（实验用，会重现 R2-25）；默认走 Level-1 边界（路由 `lv1_clc`） | §3.13 |
-| `XSCHED_SM120_ARENA_IDLE_RELEASE_MS` | 2000（第二轮） | 空闲流释放 arena 物理内存；0 = 关闭 | §3.8 |
+| `XSCHED_SM120_ARENA_IDLE_RELEASE_MS` | **0**（R2-35 起默认关闭） | 设为例如 2000 时，空闲流释放 arena 物理内存（可选）；长时间挂起后紧接兄弟流挂起的场景会出现 Xid 109 | §3.8 |
 | `XSCHED_SM120_SWITCHED_DRAIN` | **1**（第二轮） | 挂起开始时本 context 不驻留（栅栏等过 ≥ 20 µs）就不发脉冲、只排空；0 = 门控后发脉冲 | §3.14 |
 | `XSCHED_SM120_STARVATION_LIMIT` | 8 | 饥饿保护：同一设备端头部内核未完成的最少挂起次数；0 = 关闭（第二轮改义） | §3.15 |
 | `XSCHED_SM120_STARVATION_MS` | 200（第二轮） | 饥饿保护：同一头部内核自首次被抢占起的最短时长 | §3.15 |

@@ -557,6 +557,7 @@ void CudaQueueLv3Trap::Reactivate(const CommandLog &log)
         if (!cleared_post_active) {
             sm120_stream_->ResetControlSync();
         }
+        sm120_stream_->SweepIdleArenas();   // round 2 P2-a, off the suspension critical path (R2-35)
         return;
     }
 
@@ -706,7 +707,8 @@ void CudaQueueLv3Trap::OnHwCommandSubmit(std::shared_ptr<preempt::HwCommand> hw_
             // Round 2 P1-a: XSCHED_SM120_MBARRIER_DRAIN=1 - a hardware mbarrier / TMA kernel stays trap-managed
             // but drain-only: a suspension lets its running CTAs finish and drains the ones that have not
             // started at the Entry Guardian (cmd 3; the handler NO-OPs such warps), instead of waiting for
-            // the whole kernel at the Level-1 boundary. Restore = Mode 1 replay of the drained CTAs.
+            // the whole kernel at the Level-1 boundary. Restore = restore wave with cmd 6 (no State B CTAs, so the
+            // drained CTAs re-run and completed ones exit).
             // R2-25: cluster-launch-control kernels (dynamic persistent schedulers, e.g. CUTLASS sm120 FP8 GEMMs)
             // are never partially drained: they stay uninstrumented and take the Level-1 boundary.
             if (rec != nullptr && rec->has_clc && rec->ep_inst == rec->ep_orig) {

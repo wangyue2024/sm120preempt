@@ -306,6 +306,9 @@ public:
     /// Round 2: true once after a suspension fell back to the Level-1 boundary because the device head
     /// kernel stayed unfinished for XSCHED_SM120_STARVATION_LIMIT suspensions and XSCHED_SM120_STARVATION_MS.
     bool TakeStarvationFallback() { return starved_.exchange(false); }
+    /// Round 2 P2-a: release the lazy-arena backing of this context's other idle streams (try_lock only).
+    /// Called on the resume path (R2-35), not while a suspension is in progress.
+    void SweepIdleArenas() { engine_->ReleaseIdleArenas(this); }
     /// Diagnostics (DumpStreams): host-side stage of the trap operation in progress, 0 = none.
     int Stage(int64_t *since_us) const;
     void DiagDump(int idx) const;

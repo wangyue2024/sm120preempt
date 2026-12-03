@@ -36,7 +36,7 @@
 |---|---|---|
 | `XSCHED_SM120_MBARRIER_DRAIN` | 1 | 硬件 mbarrier / TMA 内核只排空；0 = Level-1 边界 |
 | `XSCHED_SM120_SWITCHED_DRAIN` | 1 | 挂起开始时本 context 不驻留就不发脉冲；0 = 心跳门控后发脉冲 |
-| `XSCHED_SM120_ARENA_IDLE_RELEASE_MS` | 2000 | 流在此时长内未被武装挂起且不持有驱逐现场时释放 arena 物理内存；0 = 关闭 |
+| `XSCHED_SM120_ARENA_IDLE_RELEASE_MS` | **0**（R2-35 起默认关闭） | 设为例如 2000：流在此时长内未被武装挂起、也没有在途工作时，释放 arena 物理内存（可选；R2-35 场景下会出现 Xid 109） |
 | `XSCHED_SM120_STARVATION_MS` | 200 | 饥饿保护：同一设备端头部内核 ≥ `XSCHED_SM120_STARVATION_LIMIT`（8）次挂起且 ≥ 此时长未完成才触发 |
 | `XSCHED_SM120_STARVATION_HEAD_WAIT_MS` | 2000 | 触发时只等头部内核完成的上限；0 = 等全部在途（旧式） |
 | `XSCHED_SM120_STARVATION_LEGACY` | 0 | 1 = 旧 OBS-23 保护 |

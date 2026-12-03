@@ -588,7 +588,7 @@ BAR0 脉冲在**发出时驻留在 GPU 上的上下文**中生效。没有 MPS �
 | `XSCHED_SM120_RESTORE_CLEAR_CTAS` | 1（第二轮） | 恢复后（cmd 仍为 6 / 2 时）由 `sm120_cond_clear_ctas` 清零 CTA 状态项（R2-27）；0 = 关闭 |
 | `XSCHED_SM120_SETTLED_RESTORE_GUARD_US` | 5（第二轮） | 单流 context 且上次 Mode 5 恢复在读控制头时已完成：发脉冲前只等这么久并检查一次 `trap_inflight`（R2-30）；< 0 = 原来的 30 + 轮询 + 30 µs |
 | `XSCHED_SM120_CLC_DRAIN` | 0（第二轮） | cluster launch control（`UGETNEXTWORKID`）内核默认不插桩、走 Level-1 边界（路由 `lv1_clc`，R2-25）；1 = 也走只排空（实验用，部分排空 + 重放会出错） |
-| `XSCHED_SM120_ARENA_IDLE_RELEASE_MS` | 2000（第二轮） | 流在此时长内未被武装挂起、且不持有驱逐现场时释放延迟 arena 的物理内存（`XSm120ArenaIdleReleases`）；0 = 关闭 |
+| `XSCHED_SM120_ARENA_IDLE_RELEASE_MS` | **0**（R2-35 起默认关闭） | 设为例如 2000 时，流在此时长内未被武装挂起、也没有在途工作，则释放延迟 arena 的物理内存（`XSm120ArenaIdleReleases`；可选，见 R2-35） |
 | `XSCHED_SM120_SWITCHED_DRAIN` | 1（第二轮） | 栅栏等过 ≥ 20 µs（挂起开始时本 context 不驻留）就不发脉冲、只排空（`XSm120SwitchedSkips`）；0 = 心跳门控后发脉冲 |
 
 ### 11.2 BAR0 与代理

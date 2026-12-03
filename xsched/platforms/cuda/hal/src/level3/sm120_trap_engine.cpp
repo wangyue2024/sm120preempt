@@ -2053,10 +2053,15 @@ void Sm120TrapEngine::WaitOtherRestoresLocked(const Sm120StreamContext *self)
 
 static std::atomic<uint64_t> g_arena_idle_releases{0};   // round 2 P2-a: idle lazy-arena backing releases
 
+// R2-35: default OFF. With idle release on, a queue suspended past the idle threshold and resumed while its
+// sibling queues suspend / resume right away gave CUDA 719 + Xid 109 (CTX SWITCH TIMEOUT) on the RTX 5060 even
+// with the restore-window fix below; with it off the same scenario passes. Suspected: VMM unmap / re-map of an
+// arena while other streams of the context have warps in the trap handler. The benefit is small (in vLLM the
+// arena is working set, R2-17), so this is opt-in (e.g. XSCHED_SM120_ARENA_IDLE_RELEASE_MS=2000).
 static int64_t ArenaIdleReleaseMs()
 {
     static const int64_t ms = [] {
-        int64_t v = 2000;
+        int64_t v = 0;
         GetEnvInt64("XSCHED_SM120_ARENA_IDLE_RELEASE_MS", v);
         return v;
     }();
@@ -2071,9 +2076,14 @@ size_t Sm120StreamContext::ReleaseIdleArenaLocked(int64_t now_us)
     const int64_t idle_ms = ArenaIdleReleaseMs();
     if (idle_ms <= 0 || !arena_lazy_ || arena_mapped_ == 0) return 0;
     if (saved_arena_dev_ != 0 || is_restore_cmd_active_) return 0;      // evicted state may live in it
+    // Review fix (R2-35): saved_arena_dev_ is reset when the restore is *enqueued*, before the GPU has run the
+    // restore wave that reads the saved frames back. The restore wave runs on this stream, so only release when
+    // the stream has no work in flight; a restore also counts as arena use (last_arm_us_ refreshed in
+    // PrepareRestore).
     const int64_t last = last_arm_us_.load(std::memory_order_relaxed);
     if (last == 0 || now_us - last < idle_ms * 1000) return 0;
     ScopedCudaCtx guard(ctx_);
+    if (last_stream_ != nullptr && Driver::StreamQuery(last_stream_) != CUDA_SUCCESS) return 0;
     const size_t bytes = arena_mapped_;
     ReleaseArenaBackingLocked();
     g_arena_idle_releases.fetch_add(1, std::memory_order_relaxed);
@@ -3137,7 +3147,6 @@ bool Sm120StreamContext::PreemptStream(Sm120PreemptMode mode)
         SetStage(2);
         engine_->WaitOtherRestoresLocked(this);
     }
-    engine_->ReleaseIdleArenas(this);   // round 2 P2-a (try_lock only)
     SetStage(3);
     std::lock_guard<std::mutex> lock(mu_);
     if (!ArmPreemptLocked(mode)) return false;
@@ -3328,7 +3337,10 @@ bool Sm120StreamContext::ArmPreemptLocked(Sm120PreemptMode mode)
     // Only with a single Level-3 stream in this context: with several, the 30 us settles also let other
     // streams' restoring warps leave the handler before this pulse (vLLM GLB with 4 LP streams: TTFT 3.0 ->
     // 3.5 ms and +22% pulses without this condition, v59).
-    if (was_mode5_restore && restore_settled_at_read && settled_guard_us >= 0 && engine_->StreamCount() <= 1) {
+    // Not for MPS clients either: other clients share the hardware context, so their pulses can still trap
+    // this stream's restoring warps (worst case only a missed pulse, but keep the conservative settle).
+    if (was_mode5_restore && restore_settled_at_read && settled_guard_us >= 0 && engine_->StreamCount() <= 1 &&
+        !TenantGuard::Instance().SelfMps()) {
         // R2-30: only a warp that decremented trap_inflight and is executing its last handler instructions can
         // still be in Cave 1; a short guard plus one check covers it.
         g_settled_restore_fast.fetch_add(1, std::memory_order_relaxed);
@@ -3661,6 +3673,7 @@ uint64_t Sm120StreamContext::PrepareRestore(Sm120PreemptMode mode)
         }
     }
 
+    last_arm_us_.store(NowUs(), std::memory_order_relaxed);   // R2-35: a restore uses the arena too
     const uint32_t restore_cmd = (mode == Sm120PreemptMode::kEarlyExit)
                                ? kCmdMode1Replay : kCmdMode5Restore;
     is_restore_cmd_active_ = (mode == Sm120PreemptMode::kTrapFrame);
