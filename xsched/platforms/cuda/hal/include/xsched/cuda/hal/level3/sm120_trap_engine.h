@@ -157,6 +157,7 @@ public:
     /// Round 2 P2-a: release the lazy-arena backing of other streams of this context that have not been armed
     /// for XSCHED_SM120_ARENA_IDLE_RELEASE_MS (try_lock only; never blocks).
     void ReleaseIdleArenas(const Sm120StreamContext *self);
+    size_t StreamCount() const { return n_streams_.load(std::memory_order_relaxed); }
     /// Diagnostics: log every registered stream context's host stage, control header and CTA
     /// state histogram, read through a private stream with a timeout and without taking locks.
     void DumpStreams(const char *why);
@@ -194,6 +195,7 @@ private:
     std::mutex mu_;
     std::mutex pulse_mu_;
     std::mutex streams_mu_;
+    std::atomic<size_t> n_streams_{0};   // R2-30: lock-free count of registered streams
     std::vector<Sm120StreamContext *> streams_;
     std::atomic<bool> watchdog_started_{false};
 };

@@ -2018,6 +2018,7 @@ void Sm120TrapEngine::RegisterStream(Sm120StreamContext *st)
     {
         std::lock_guard<std::mutex> lk(streams_mu_);
         streams_.push_back(st);
+        n_streams_.store(streams_.size(), std::memory_order_relaxed);
     }
     int64_t ms = 0;
     if (GetEnvInt64("XSCHED_SM120_WATCHDOG_MS", ms) && ms > 0 && !watchdog_started_.exchange(true)) {
@@ -2029,6 +2030,7 @@ void Sm120TrapEngine::UnregisterStream(Sm120StreamContext *st)
 {
     std::lock_guard<std::mutex> lk(streams_mu_);
     streams_.erase(std::remove(streams_.begin(), streams_.end(), st), streams_.end());
+    n_streams_.store(streams_.size(), std::memory_order_relaxed);
 }
 
 void Sm120TrapEngine::WaitOtherRestoresLocked(const Sm120StreamContext *self)
@@ -2139,6 +2141,7 @@ static std::atomic<uint64_t> g_fence_settles{0};   // pulses delayed by the fenc
 static std::atomic<uint64_t> g_fence_resettles{0}; // re-check fence found the context switched out again (K-80)
 static std::atomic<uint64_t> g_hb_gates{0};        // pulses released by the heartbeat streak (K-82)
 static std::atomic<uint64_t> g_hb_timeouts{0};
+static std::atomic<uint64_t> g_settled_restore_fast{0};   // R2-30: suspensions that took the short post-restore settle
 static std::atomic<uint64_t> g_restore_cta_clears{0};   // R2-27: conditional CTA-state clears enqueued
 static std::atomic<uint64_t> g_starvation_fallbacks{0};   // round 2: head-kernel age starvation guard fallbacks
 static std::atomic<uint64_t> g_switched_skips{0};  // round 2 P1-b: pulses skipped by XSCHED_SM120_SWITCHED_DRAIN     // heartbeat streak not seen in time -> fence fallback
@@ -3254,12 +3257,21 @@ bool Sm120StreamContext::ArmPreemptLocked(Sm120PreemptMode mode)
     // If a prior Mode 5 restore is in flight, wait until all State B CTAs self-trapped & restored,
     // and all warps (including collaterally-trapped warps on the same SM) have drained Cave 1.
     const bool was_mode5_restore = (hdr.cmd == kCmdMode5Restore);
+    // R2-30: the prior restore was already complete at the first header read (all State B CTAs restored, no
+    // warp in Cave 1). No new Cave 1 restore entry can follow (every saved CTA has self-trapped already, and
+    // the context pulse lock held here excludes collateral pulses), so the post-flip settle below can be short.
+    bool restore_settled_at_read = false;
     if (was_mode5_restore) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        bool first = true;
         while (true) {
             const uint32_t target_restored =
                 (hdr.max_slots > 0) ? std::min(hdr.evicted_slots, hdr.max_slots) : hdr.evicted_slots;
-            if (hdr.restored_slots >= target_restored && hdr.trap_inflight == 0u) break;
+            if (hdr.restored_slots >= target_restored && hdr.trap_inflight == 0u) {
+                restore_settled_at_read = first;
+                break;
+            }
+            first = false;
             if (std::chrono::steady_clock::now() >= deadline) {
                 XWARN("sm120_trap_engine: timed out waiting for prior restore (%u/%u, max=%u, inflight=%u)",
                       hdr.restored_slots, hdr.evicted_slots, hdr.max_slots, hdr.trap_inflight);
@@ -3308,7 +3320,25 @@ bool Sm120StreamContext::ArmPreemptLocked(Sm120PreemptMode mode)
     Driver::StreamSynchronize(ctrl_op_stream_);
     SetStage(5);
 
-    if (was_mode5_restore) {
+    static const int64_t settled_guard_us = [] {
+        int64_t v = 5;
+        GetEnvInt64("XSCHED_SM120_SETTLED_RESTORE_GUARD_US", v);   // < 0: always the full 30 + poll + 30 us
+        return v;
+    }();
+    // Only with a single Level-3 stream in this context: with several, the 30 us settles also let other
+    // streams' restoring warps leave the handler before this pulse (vLLM GLB with 4 LP streams: TTFT 3.0 ->
+    // 3.5 ms and +22% pulses without this condition, v59).
+    if (was_mode5_restore && restore_settled_at_read && settled_guard_us >= 0 && engine_->StreamCount() <= 1) {
+        // R2-30: only a warp that decremented trap_inflight and is executing its last handler instructions can
+        // still be in Cave 1; a short guard plus one check covers it.
+        g_settled_restore_fast.fetch_add(1, std::memory_order_relaxed);
+        WaitAtLeastUs(settled_guard_us);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        while (ReadHeaderLocked(&hdr) && hdr.trap_inflight != 0u) {
+            if (std::chrono::steady_clock::now() >= deadline) break;
+            WaitAtLeastUs(25);
+        }
+    } else if (was_mode5_restore) {
         WaitAtLeastUs(30);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
         while (ReadHeaderLocked(&hdr) && hdr.trap_inflight != 0u) {
@@ -4014,6 +4044,12 @@ extern "C" __attribute__((visibility("default"))) void XSm120DebugStaleCtaStates
     if (stale) *stale = st;
     if (scanned) *scanned = sc;
     if (busy_streams) *busy_streams = busy;
+}
+
+// R2-30: suspensions after a completed restore that took the short settle instead of 30 + poll + 30 us.
+extern "C" __attribute__((visibility("default"))) uint64_t XSm120SettledRestoreFast()
+{
+    return xsched::cuda::sm120::g_settled_restore_fast.load();
 }
 
 extern "C" __attribute__((visibility("default"))) void XSm120HeartbeatStats(uint64_t *gates, uint64_t *timeouts)

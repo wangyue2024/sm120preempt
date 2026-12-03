@@ -22,6 +22,7 @@
 | P3-b 饥饿保护 | 按头部内核年龄判定 + 只等头部内核：繁忙对端 p99 538 → 31 ms、K-109 p99 27 → 2.9 ms，LP 活性有保证（R2-19） |
 | P3-c 长 CTA 尾延迟 | 已知局限（R2-20） |
 | 最终构建 full 回归 | 291 / 291（v56，R2-29） |
+| 单流挂起时延 | 5080 p50 132 → 80 µs、p99 160 → 104 µs（R2-30，`XSCHED_SM120_SETTLED_RESTORE_GUARD_US`） |
 | P3-f 只排空 + cluster launch control 缺陷 | FP8 rowwise + 对端 3 / 360 错 → CLC 内核走 Level-1（`lv1_clc`，R2-25） |
 | P2-c Cluster 级排空 | 分析：需要 cluster 共识的 Guardian，暂缓 |
 | P2-d 极大网格 | 维持 F 阶段结论，暂缓 |
@@ -36,6 +37,7 @@
 | `XSCHED_SM120_STARVATION_MS` | 200 | 饥饿保护：同一设备端头部内核 ≥ `XSCHED_SM120_STARVATION_LIMIT`（8）次挂起且 ≥ 此时长未完成才触发 |
 | `XSCHED_SM120_STARVATION_HEAD_WAIT_MS` | 2000 | 触发时只等头部内核完成的上限；0 = 等全部在途（旧式） |
 | `XSCHED_SM120_STARVATION_LEGACY` | 0 | 1 = 旧 OBS-23 保护 |
+| `XSCHED_SM120_SETTLED_RESTORE_GUARD_US` | 5 | 单流 context 中上次恢复已完成时，挂起前只等这么久再检查一次 `trap_inflight`；< 0 = 原来的 30 + 轮询 + 30 µs |
 | `XSCHED_SM120_CLC_DRAIN` | 0 | 1 = cluster launch control 内核也走只排空（实验用，会重现 R2-25） |
 
 ## 新增工具

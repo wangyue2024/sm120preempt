@@ -63,6 +63,7 @@
 | — | **新认识**：有外来上下文分时时，挂起主要靠 Entry Guardian 排空而非陷阱驱逐；能否驱逐取决于挂起开始时本 context 是否驻留 | K-109、K-112 |
 | mbarrier / TMA 内核只能在 Level-1 边界挂起（第二轮 P1-a） | **只排空**（`cmd = 3`）：没开始的 CTA 在 Guardian 处退出、运行中的不被陷入；自写 mbarrier + TMA 内核同步挂起 12–14 → 1.2 ms，**cuDNN 融合注意力 9.4 → 0.36 ms**，两卡 0 错 | R2-03、R2-07、R2-11 |
 | 有外来 context 时每次挂起都要门控 + 脉冲（第二轮 P1-b） | **切出即只排空**：挂起开始时本 context 不驻留就不发脉冲；两卡脉冲 −82 – −100%、时延不变、0 错 | R2-05、R2-06、R2-12 |
+| 无对端时挂起 p50 约 164–179 µs（5080 第二轮测得 132 µs） | **单流 context 约 80 µs**（p99 104 µs）：上次恢复已完成时不再固定等 60 µs；多流 context 保持原行为（vLLM TTFT 不变） | R2-30 |
 | 只排空 + cluster launch control（第二轮后续发现） | CUTLASS sm120 FP8 GEMM 用 `UGETNEXTWORKID` 动态调度，部分排空 + 重放会留下陈旧 CTA 状态，导致结果错误（5080 3 / 360）；**修复**：这类内核走 Level-1 边界（`lv1_clc`），修复后 0 / 650 错、0 陈旧状态 | R2-25、R2-26 |
 | OBS-23 饥饿保护：每第 9 次挂起等完**全部**在途工作（第二轮发现：在途队列深时 p99 0.3–0.5 s） | **按设备端头部内核年龄判定 + 只等头部内核**：同一头部内核 ≥ 8 次挂起且 ≥ 200 ms 未完成才触发，且只让它跑完；5080 空闲对端 p99 319 ms → 156 µs、繁忙 553 → 30 ms、K-109 8.8 → 2.0 ms；LP 活性有保证（病态高频挂起下 LP 吞吐低于旧保护，可调） | R2-19、R2-22 |
 
@@ -277,7 +278,7 @@ PreemptStream(mode)
 │    ├─ 若上一轮 Mode 5 恢复仍在进行：等 restored_slots 达标且 trap_inflight = 0（≤ 2 s）  stage 32
 │    ├─ 排队控制写入（CtrlWriteAsync：计数清零、cmd = 1 / 5、门控镜像 cmd）              stage 33
 │    ├─ 同步 ctrl_op_stream_（拷贝引擎，约 5 µs）                                         stage 4
-│    └─ 若刚经历恢复：等 trap_inflight 排空（精确等待 30 µs + 轮询 + 30 µs）             stage 5
+│    └─ 若刚经历恢复：等 trap_inflight 排空（精确等待 30 µs + 轮询 + 30 µs；单流且恢复在读控制头时已完成：5 µs + 一次检查，R2-30）  stage 5
 ├─ BeginPulseHold()：启动 1-CTA 保持内核（MPS 客户端默认不启动）                         stage 50
 ├─ ResidencyFence()：4 B 线性拷贝等到本 context 驻留；若等过 ≥ 20 µs → 心跳门控 / 回退
 ├─ FireEvictPulse()：BAR0 0x424684 置位 → 读 PTIMER 刷新 → 撤销                          stage 51
@@ -604,6 +605,7 @@ cuMemcpy2DAsync_v2(&c, ctrl_op_stream_);
 | `XSCHED_SM120_EVICT_STATS` | 0 | 驱逐统计（逐轮记录） | §3.12 |
 | `XSCHED_SM120_MBARRIER_DRAIN` | **1**（第二轮） | 硬件 mbarrier / TMA 内核只排空；0 = Level-1 边界 | §3.13 |
 | `XSCHED_SM120_RESTORE_CLEAR_CTAS` | 1（第二轮） | 恢复波次后（cmd 仍为 6 / 2 时）清零 CTA 状态项，防止未启动的 C 状态 CTA 留下陈旧项；0 = 关闭 | §3.13 |
+| `XSCHED_SM120_SETTLED_RESTORE_GUARD_US` | 5（第二轮） | 单流 context 中上次恢复在读控制头时已完成：挂起前只等这么久 + 一次检查（否则 30 + 轮询 + 30 µs）；< 0 = 关闭 | §3.1 |
 | `XSCHED_SM120_CLC_DRAIN` | 0（第二轮） | 1 = cluster launch control（`UGETNEXTWORKID`）内核也走只排空（实验用，会重现 R2-25）；默认走 Level-1 边界（路由 `lv1_clc`） | §3.13 |
 | `XSCHED_SM120_ARENA_IDLE_RELEASE_MS` | 2000（第二轮） | 空闲流释放 arena 物理内存；0 = 关闭 | §3.8 |
 | `XSCHED_SM120_SWITCHED_DRAIN` | **1**（第二轮） | 挂起开始时本 context 不驻留（栅栏等过 ≥ 20 µs）就不发脉冲、只排空；0 = 门控后发脉冲 | §3.14 |
@@ -613,7 +615,7 @@ cuMemcpy2DAsync_v2(&c, ctrl_op_stream_);
 | `XSCHED_SM120_STARVATION_LEGACY` | 0（第二轮） | 1 = 旧 OBS-23 保护（最后提交的内核连续 8 次挂起 → 等全部在途） | §3.15 |
 | `XSCHED_SM120_L3_MODE=tsg` | — | 论文 TSG 方式（原有，本轮作为基线评测） | §2.12 |
 
-新增导出（libhalcuda）：`XSm120GetComputePreemptMode`、`XSm120SetComputePreemptMode`、`XSm120StageStats`、`XSm120TestNoopPulse` / `XSm120TestNoopPulse2`（测试）、`XSm120SuspendBatchBegin` / `End`、`XSm120BatchStats`、`XSm120FenceSettles`、`XSm120FenceResettles`、`XSm120HeartbeatStats`、`XSm120MemStats`、`XSm120EvictStats`；第二轮：`XSm120DrainOnlyRounds`、`XSm120SwitchedSkips`、`XSm120ArenaIdleReleases`、`XSm120StarvationFallbacks`、`XSm120DebugStaleCtaStates`（诊断）。libpreempt：`xsched::preempt::SuspendBatch`。
+新增导出（libhalcuda）：`XSm120GetComputePreemptMode`、`XSm120SetComputePreemptMode`、`XSm120StageStats`、`XSm120TestNoopPulse` / `XSm120TestNoopPulse2`（测试）、`XSm120SuspendBatchBegin` / `End`、`XSm120BatchStats`、`XSm120FenceSettles`、`XSm120FenceResettles`、`XSm120HeartbeatStats`、`XSm120MemStats`、`XSm120EvictStats`；第二轮：`XSm120DrainOnlyRounds`、`XSm120SwitchedSkips`、`XSm120ArenaIdleReleases`、`XSm120StarvationFallbacks`、`XSm120DebugStaleCtaStates` / `XSm120DebugVerifyCode`（诊断）、`XSm120SettledRestoreFast`。libpreempt：`xsched::preempt::SuspendBatch`。
 
 ---
 
