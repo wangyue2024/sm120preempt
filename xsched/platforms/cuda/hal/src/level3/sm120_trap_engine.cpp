@@ -2009,6 +2009,49 @@ void Sm120TrapEngine::WaitOtherRestoresLocked(const Sm120StreamContext *self)
     }
 }
 
+static std::atomic<uint64_t> g_arena_idle_releases{0};   // round 2 P2-a: idle lazy-arena backing releases
+
+static int64_t ArenaIdleReleaseMs()
+{
+    static const int64_t ms = [] {
+        int64_t v = 2000;
+        GetEnvInt64("XSCHED_SM120_ARENA_IDLE_RELEASE_MS", v);
+        return v;
+    }();
+    return ms;
+}
+
+// Round 2 P2-a: the lazy arena only needs physical memory while a suspension of its stream may evict into
+// it. A stream that has not been armed for ArenaIdleReleaseMs() and holds no evicted state gives its backing
+// back; the next armed suspension re-commits it (EnsureArenaBackedLocked). Caller holds mu_.
+size_t Sm120StreamContext::ReleaseIdleArenaLocked(int64_t now_us)
+{
+    const int64_t idle_ms = ArenaIdleReleaseMs();
+    if (idle_ms <= 0 || !arena_lazy_ || arena_mapped_ == 0) return 0;
+    if (saved_arena_dev_ != 0 || is_restore_cmd_active_) return 0;      // evicted state may live in it
+    const int64_t last = last_arm_us_.load(std::memory_order_relaxed);
+    if (last == 0 || now_us - last < idle_ms * 1000) return 0;
+    ScopedCudaCtx guard(ctx_);
+    const size_t bytes = arena_mapped_;
+    ReleaseArenaBackingLocked();
+    g_arena_idle_releases.fetch_add(1, std::memory_order_relaxed);
+    XDEBG("sm120_arena: released idle lazy arena backing %zu B", bytes);
+    return bytes;
+}
+
+void Sm120TrapEngine::ReleaseIdleArenas(const Sm120StreamContext *self)
+{
+    if (ArenaIdleReleaseMs() <= 0) return;
+    std::unique_lock<std::mutex> lk(streams_mu_, std::try_to_lock);
+    if (!lk.owns_lock()) return;
+    const int64_t now = NowUs();
+    for (Sm120StreamContext *st : streams_) {
+        if (st == self) continue;
+        std::unique_lock<std::mutex> sl(st->mu_, std::try_to_lock);
+        if (sl.owns_lock()) st->ReleaseIdleArenaLocked(now);
+    }
+}
+
 void Sm120TrapEngine::WatchdogLoop(int64_t stall_ms)
 {
     bool dumped = false;
@@ -2762,7 +2805,7 @@ size_t Sm120StreamContext::TrimArenas(uint64_t seq_before_sync)
     // Something was launched after the synchronization started (it may use the current arena), or
     // an evicted kernel's state still lives in an arena: nothing is safe to free.
     if (launch_seq_ != seq_before_sync || saved_arena_dev_ != 0 || is_restore_cmd_active_) return 0;
-    size_t freed = 0;
+    size_t freed = ReleaseIdleArenaLocked(NowUs());   // round 2 P2-a
     if (!retired_arenas_.empty()) {
         ScopedCudaCtx guard(ctx_);
         for (CUdeviceptr old_arena : retired_arenas_) {
@@ -3019,6 +3062,7 @@ bool Sm120StreamContext::PreemptStream(Sm120PreemptMode mode)
         SetStage(2);
         engine_->WaitOtherRestoresLocked(this);
     }
+    engine_->ReleaseIdleArenas(this);   // round 2 P2-a (try_lock only)
     SetStage(3);
     std::lock_guard<std::mutex> lock(mu_);
     if (!ArmPreemptLocked(mode)) return false;
@@ -3073,6 +3117,7 @@ bool Sm120StreamContext::ArmPreemptLocked(Sm120PreemptMode mode)
     drain_only_round_ = drain_only;
     // N2: a lazy arena gets its physical backing before the first trap can write to it; if that fails,
     // no pulse (the suspension waits at the Level-1 boundary).
+    if (!drain_only) last_arm_us_.store(NowUs(), std::memory_order_relaxed);   // round 2 P2-a
     if (!drain_only && arena_lazy_ && !EnsureArenaBackedLocked()) {
         static std::atomic<int> warned{0};
         if (warned.fetch_add(1) < 3) {
@@ -3758,6 +3803,12 @@ extern "C" __attribute__((visibility("default"))) void XSm120EvictStats(uint64_t
 extern "C" __attribute__((visibility("default"))) uint64_t XSm120DrainOnlyRounds()
 {
     return xsched::cuda::sm120::g_drain_rounds.load();
+}
+
+/// Round 2 P2-a: idle lazy-arena backing releases.
+extern "C" __attribute__((visibility("default"))) uint64_t XSm120ArenaIdleReleases()
+{
+    return xsched::cuda::sm120::g_arena_idle_releases.load();
 }
 
 /// Round 2 P1-b: pulses skipped because the context had been switched out (XSCHED_SM120_SWITCHED_DRAIN=1).

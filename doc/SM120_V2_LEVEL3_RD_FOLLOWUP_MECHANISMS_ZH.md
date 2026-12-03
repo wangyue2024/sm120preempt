@@ -401,6 +401,7 @@ cuMemcpy2DAsync_v2(&c, ctrl_op_stream_);
 1. 第一次需要 arena 时 `cuMemAddressReserve` 预留一段虚拟地址（默认 32 GiB，`XSCHED_SM120_ARENA_RESERVE_GB`），**arena 地址从此不变**——布局、内核到 arena 的映射、陷入处理程序都不用改；只记录所需的最大字节数 `arena_need_`。
 2. **挂起被武装时**（`ArmPreemptLocked` 写 cmd 之前）若已映射的字节 < 需求，按分配粒度 `cuMemCreate` → `cuMemMap` → `cuMemSetAccess` 补足（`arena_chunks_` 记录每段句柄）；提交失败则这次挂起不发脉冲、退为 Level-1 边界（安全），最多警告 3 次。
 3. 空闲裁剪（MEM-1）改为释放物理内存、保留预留地址；析构时解除映射、释放、`cuMemAddressFree`。
+4. **空闲释放**（第二轮 P2-a）：流在 `XSCHED_SM120_ARENA_IDLE_RELEASE_MS`（默认 2000）内未被武装挂起、且不持有已驱逐现场时，释放物理内存（本流同步时，或同一 context 其他流挂起时以 `try_lock` 扫描）；计数 `XSm120ArenaIdleReleases`。vLLM 中有 arena 的流每次 HP 请求都会被挂起，arena 属于工作集，不受影响（R2-17）。
 
 `XSCHED_SM120_ARENA_LAZY`（**12-03 起默认 1**）；0 恢复提前分配。显存统计 `XSm120MemStats(&ctrl, &arena, &retired, &streams)`。arena 仍会在第一次挂起时提交（约 160–228 MiB），但那已在 vLLM 定好 KV 之后。后续可让同一 context 的流共享 arena（需全局槽位分配）。
 
@@ -569,10 +570,11 @@ cuMemcpy2DAsync_v2(&c, ctrl_op_stream_);
 | `XSCHED_SM120_PULSE_LOG` | 未设置 | 脉冲日志（含 BAR0 PTIMER） | §3.12 |
 | `XSCHED_SM120_EVICT_STATS` | 0 | 驱逐统计（逐轮记录） | §3.12 |
 | `XSCHED_SM120_MBARRIER_DRAIN` | **1**（第二轮） | 硬件 mbarrier / TMA 内核只排空；0 = Level-1 边界 | §3.13 |
+| `XSCHED_SM120_ARENA_IDLE_RELEASE_MS` | 2000（第二轮） | 空闲流释放 arena 物理内存；0 = 关闭 | §3.8 |
 | `XSCHED_SM120_SWITCHED_DRAIN` | **1**（第二轮） | 挂起开始时本 context 不驻留（栅栏等过 ≥ 20 µs）就不发脉冲、只排空；0 = 门控后发脉冲 | §3.14 |
 | `XSCHED_SM120_L3_MODE=tsg` | — | 论文 TSG 方式（原有，本轮作为基线评测） | §2.12 |
 
-新增导出（libhalcuda）：`XSm120GetComputePreemptMode`、`XSm120SetComputePreemptMode`、`XSm120StageStats`、`XSm120TestNoopPulse` / `XSm120TestNoopPulse2`（测试）、`XSm120SuspendBatchBegin` / `End`、`XSm120BatchStats`、`XSm120FenceSettles`、`XSm120FenceResettles`、`XSm120HeartbeatStats`、`XSm120MemStats`、`XSm120EvictStats`；第二轮：`XSm120DrainOnlyRounds`、`XSm120SwitchedSkips`。libpreempt：`xsched::preempt::SuspendBatch`。
+新增导出（libhalcuda）：`XSm120GetComputePreemptMode`、`XSm120SetComputePreemptMode`、`XSm120StageStats`、`XSm120TestNoopPulse` / `XSm120TestNoopPulse2`（测试）、`XSm120SuspendBatchBegin` / `End`、`XSm120BatchStats`、`XSm120FenceSettles`、`XSm120FenceResettles`、`XSm120HeartbeatStats`、`XSm120MemStats`、`XSm120EvictStats`；第二轮：`XSm120DrainOnlyRounds`、`XSm120SwitchedSkips`、`XSm120ArenaIdleReleases`。libpreempt：`xsched::preempt::SuspendBatch`。
 
 ---
 
@@ -646,7 +648,7 @@ cuMemcpy2DAsync_v2(&c, ctrl_op_stream_);
 | 极大网格恢复成本（每次挂起 +2–4 ms / 百万 CTA） | 饥饿保护防活锁 | “只重发未完成部分”（约 1–2 周） |
 | 图展平 CPU 代价（约 5%） | 可接受 | 实例化时插桩（约 2 周），优先级低 |
 | 多租户挂起时延（约等于等自己的时间片） | 机制固有；第二轮“切出即只排空”去掉了这类挂起中 82–100% 的脉冲而时延不变 | 跨进程可考虑 TSG 方式 |
-| 同 context 共享 arena | 暂缓（与批量抢占冲突，收益约 0.1–0.2 GiB / 进程） | 见 `rd_round2_20261203/P2_分析与取舍.md` |
+| 同 context 共享 arena | 空闲释放已实现；vLLM 中 arena 是工作集（3B 160 MiB），共享可再省约 100 MiB 但与批量抢占冲突，暂缓 | 见 `rd_round2_20261203/P2_分析与取舍.md` |
 
 ---
 

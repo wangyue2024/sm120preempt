@@ -153,6 +153,9 @@ public:
     /// With PulseMutex() held: wait (bounded) until no stream context other than `self` has a
     /// Mode 5 restore in flight.
     void WaitOtherRestoresLocked(const Sm120StreamContext *self);
+    /// Round 2 P2-a: release the lazy-arena backing of other streams of this context that have not been armed
+    /// for XSCHED_SM120_ARENA_IDLE_RELEASE_MS (try_lock only; never blocks).
+    void ReleaseIdleArenas(const Sm120StreamContext *self);
     /// Diagnostics: log every registered stream context's host stage, control header and CTA
     /// state histogram, read through a private stream with a timeout and without taking locks.
     void DumpStreams(const char *why);
@@ -300,6 +303,8 @@ private:
     bool ArmPreemptLocked(Sm120PreemptMode mode);
     bool EnsureArenaBackedLocked();
     void ReleaseArenaBackingLocked();
+    size_t ReleaseIdleArenaLocked(int64_t now_us);   // round 2 P2-a
+    friend class Sm120TrapEngine;
     void ConfirmPreemptLocked();
     static void WarnPulseFailed();
     bool EnsureControlCapacity(uint32_t num_ctas);
@@ -329,6 +334,7 @@ private:
     size_t retired_bytes_ = 0;               // N2: bytes in retired_arenas_
     bool arena_lazy_ = false;                // N2: VMM-reserved arena, physical backing at arm time
     bool drain_only_round_ = false;          // round 2 P1-a: the armed suspension is drain-only (no pulse)
+    std::atomic<int64_t> last_arm_us_{0};    // round 2 P2-a: last armed (non drain-only) suspension
     size_t arena_need_ = 0;                  // N2: largest arena requirement to back
     size_t arena_mapped_ = 0;                // N2: physically backed bytes from arena_dev_
     std::vector<std::pair<CUmemGenericAllocationHandle, size_t>> arena_chunks_;
