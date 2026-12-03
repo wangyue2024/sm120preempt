@@ -3,11 +3,14 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
+#include <cstring>
 
 #include "xsched/utils/env.h"
 #include "xsched/utils/common.h"
 #include "xsched/utils/xassert.h"
 #include "xsched/cuda/hal/level3/cuda_queue.h"
+#include "xsched/cuda/hal/level3/sm120_ctxsw_mode.h"
 #include "xsched/cuda/hal/common/cuda_assert.h"
 
 using namespace xsched::cuda;
@@ -51,6 +54,7 @@ enum Sm120RouteStat : int {
     kRouteLv1RfFull,        // DEF-34: ... routed to the Level-1 boundary (XSCHED_SM120_RF_FULL=lv1)
     kRouteLv1NoEngine,      // tier-1 item 4: trap engine unavailable (unknown driver layout) -> Level-1
     kRouteStarvationLv1,    // OBS-23: suspension that waited at the Level-1 boundary (starvation guard)
+    kRouteLv1NameFilter,    // 2026-12: kernel name matches XSCHED_SM120_LV1_KERNELS -> Level-1 boundary
     kRouteStatCount,
 };
 std::atomic<uint64_t> g_sm120_route_stats[kRouteStatCount] = {};
@@ -104,6 +108,42 @@ EXPORT_C_FUNC int XSm120GetRouteStats(uint64_t *out, int n, int reset)
     return n;
 }
 
+// XSCHED_SM120_LV1_KERNELS: name deny-list (see the routing code). Cached per CUfunction.
+static bool Lv1NameFiltered(CUfunction fn)
+{
+    static const std::vector<std::string> pats = [] {
+        std::vector<std::string> v;
+        const char *e = getenv("XSCHED_SM120_LV1_KERNELS");
+        if (e == nullptr) return v;
+        std::string cur;
+        for (const char *p = e;; ++p) {
+            if (*p == ',' || *p == '\0') {
+                if (!cur.empty()) v.push_back(cur);
+                cur.clear();
+                if (*p == '\0') break;
+            } else {
+                cur.push_back(*p);
+            }
+        }
+        if (!v.empty()) XINFO("sm120: %zu kernel name pattern(s) routed to the Level-1 boundary", v.size());
+        return v;
+    }();
+    if (pats.empty() || fn == nullptr) return false;
+    static std::mutex mu;
+    static std::unordered_map<CUfunction, bool> cache;
+    std::lock_guard<std::mutex> lk(mu);
+    auto it = cache.find(fn);
+    if (it != cache.end()) return it->second;
+    const char *name = nullptr;
+    bool hit = false;
+    if (Driver::FuncGetName(&name, fn) == CUDA_SUCCESS && name != nullptr) {
+        for (const auto &pat : pats) hit = hit || strstr(name, pat.c_str()) != nullptr;
+        if (hit) XINFO("sm120: Level-1 by name filter: %.160s", name);
+    }
+    cache.emplace(fn, hit);
+    return hit;
+}
+
 bool CudaQueueLv3Trap::IsSm120Stream(CUstream stream)
 {
     (void)stream;
@@ -138,6 +178,8 @@ CudaQueueLv3Trap::CudaQueueLv3Trap(CUstream stream)
         sm120_engine_ = sm120::Sm120TrapEngine::Instance(context_);
         sm120_stream_ = std::make_unique<sm120::Sm120StreamContext>(
             context_, cudevice_, sm120_engine_);
+        // Phase B (2026-12): optional CTA-level hardware context switching for Level-3 contexts.
+        sm120::ApplyLv3CtxswModeOnce(context_);
     } else {
         interrupt_context_ = InterruptContext::Instance(context_);
     }
@@ -239,6 +281,7 @@ void CudaQueueLv3Trap::Synchronize()
 {
     // Phase 3.3: the stream is idle right after a synchronization, the safe point to release arenas
     // retired by growth and oversized idle arenas (see Sm120StreamContext::TrimArenas()).
+    if (is_sm120_ && sm120_stream_) sm120::batch::FlushIfPending(sm120_stream_.get());   // D3
     const uint64_t seq = (is_sm120_ && sm120_stream_) ? sm120_stream_->LaunchSeq() : 0;
     CudaQueueLv1::Synchronize();
     if (is_sm120_ && sm120_stream_) sm120_stream_->TrimArenas(seq);
@@ -262,7 +305,9 @@ void CudaQueueLv3Trap::Deactivate()
                 return;
             }
             last_preempt_mode_ = sm120::Sm120PreemptMode::kEarlyExit;
-            sm120_stream_->PreemptStream(last_preempt_mode_);
+            if (!sm120::batch::Defer(sm120_stream_.get(), last_preempt_mode_)) {   // D3
+                sm120_stream_->PreemptStream(last_preempt_mode_);
+            }
         }
         return;
     }
@@ -285,6 +330,10 @@ void CudaQueueLv3Trap::Interrupt()
             // fall back cleanly to Level-1 boundary synchronization.
             return;
         }
+        // Test knob (rd_followup K-61): XSCHED_SM120_TEST_NO_INTERRUPT=1 - instrumented Level-3 kernels,
+        // but a suspension never preempts them (it waits at the Level-1 boundary).
+        static const bool no_interrupt = GetEnvOption("XSCHED_SM120_TEST_NO_INTERRUPT", false);
+        if (no_interrupt) return;
         // DEF-36: no pulse for a queue with nothing on the GPU. The BAR0 pulse is GPU-wide: every
         // running warp of every context traps (and, if not this queue's, returns). The launch worker
         // is already paused here, so an idle stream stays idle until Reactivate(). Under the global
@@ -318,7 +367,11 @@ void CudaQueueLv3Trap::Interrupt()
             return;
         }
         last_preempt_mode_ = SelectSm120Mode(cur);
-        sm120_stream_->PreemptStream(last_preempt_mode_);
+        // D3: inside a suspension batch the pulse is deferred to batch::End() (one pulse for all
+        // Level-3 queues of the context suspended by the same scheduler operation).
+        if (!sm120::batch::Defer(sm120_stream_.get(), last_preempt_mode_)) {
+            sm120_stream_->PreemptStream(last_preempt_mode_);
+        }
         return;
     }
     // wait until the preempt flag is set
@@ -511,6 +564,15 @@ void CudaQueueLv3Trap::OnHwCommandSubmit(std::shared_ptr<preempt::HwCommand> hw_
                           "GPU context switches (DEF-27), using the level-1 boundary "
                           "(XSCHED_SM120_GLB_LV3=1 overrides)");
                 }
+                return;
+            }
+            // 2026-12 (rd_followup K-59): XSCHED_SM120_LV1_KERNELS = comma-separated substrings of
+            // kernel (function) names that always take the Level-1 boundary: a deny-list for kernels
+            // that misbehave under Level-3, and a diagnostic to bisect such kernels by family.
+            if (Lv1NameFiltered(kernel->kFuncHandle)) {
+                CountRoute(kRouteLv1NameFilter);
+                kernel->killable = false;
+                kernel->ClearProps(kCommandPropertyDeactivatable);
                 return;
             }
             if (kernel->IsCooperative()) {

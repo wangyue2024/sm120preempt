@@ -139,3 +139,36 @@ flowchart TD
 4. **无上下文工作线程自动绑定与 `last_kernel_` 并发互斥（`DEF-06` + 竞态修复）**：
    - `ScopedStreamContext` 在 `cuCtxGetCurrent() == nullptr` 时自动通过 `Driver::StreamGetCtx(stream, &sctx)` 解析并绑定目标流上下文；
    - `CudaQueueLv3Trap::last_kernel_` 统一受 `last_kernel_mtx_` 保护，且仅由 `LaunchWorker` 针对 `CudaKernelCommand`/`CudaGraphCommand` 更新，彻底消除多线程高频 QoS 下的 `shared_ptr` 竞态崩溃。
+
+---
+
+## 6. 2026-12 新增：多租户挂起路径与相关组件
+
+后续研发轮（`rd_followup_20261202/`）在主机侧挂起路径与多租户规则上增加了组件；设备侧（代码洞、Guardian、Mode 5 保存 / 恢复、控制面 ABI）不变。完整说明见 [`SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.md`](SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.md)。
+
+```mermaid
+flowchart TD
+    Sched["XSched 执行器（多队列挂起包在 SuspendBatch::Begin/End 中）"] --> Q["CudaQueueLv3Trap::Interrupt / Deactivate"]
+    Q -->|批量中| Defer["sm120::batch::Defer → End() 按 context 分组 → PreemptBatch"]
+    Q -->|单个| PS["Sm120StreamContext::PreemptStream"]
+    Defer --> Arm
+    PS --> Arm["ArmPreemptLocked：延迟 arena 提交 → TenantGuard::PulseAllowed → 读控制头 → CtrlWriteAsync（拷贝引擎写 cmd）"]
+    Arm --> Hold["BeginPulseHold：sm120_hold 保持内核（MPS 客户端默认不启动）"]
+    Hold --> Fence["ResidencyFence：4 B 线性拷贝等本 context 驻留；刚被切回则 WaitResidentStreak（心跳 ≥ 50 µs）"]
+    Fence --> Pulse["Sm120Arena::FireEvictPulse（BAR0 0x424684；诊断时 FireBar0PulseTimed 读 PTIMER）"]
+    Pulse --> Confirm["EndPulseHold → ConfirmPreemptLocked（等排空，有界恢复脉冲）"]
+    TG["TenantGuard：/dev/shm/xsched-sm120 租户登记 + NVML 轮询（外来 / Level-3 对等 / MPS 规则）"] -.-> Arm
+```
+
+| 组件 | 位置 | 职责 |
+|---|---|---|
+| `CtrlWriteAsync` | `sm120_trap_engine.cpp` | 控制头小写入走拷贝引擎（2 行 2D 拷贝），不等本 context 驻留 |
+| `ResidencyFence` / `WaitResidentStreak` | 同上 | 脉冲前确认本 context 正在 GR 上；刚被切回时等心跳连续驻留 |
+| `BeginPulseHold` / `EndPulseHold` | 同上（PTX `sm120_hold` 在辅助模块中） | 保持本 context 不空闲让出，提供心跳 |
+| `TenantGuard` | 同上 | 外来进程、Level-3 对等进程与 MPS 规则，决定是否允许脉冲 |
+| `PreemptBatch` / `namespace batch` | 同上 | 同一 context 多队列一个脉冲 |
+| `xsched::preempt::SuspendBatch` | `xsched/preempt/{include,src}/…/suspend_batch.*` | HAL 无关的批量挂起钩子，执行器使用 |
+| `EnsureArenaPool` / `EnsureArenaBackedLocked` | `sm120_trap_engine.cpp` | VMM 延迟提交 arena |
+| `sm120_ctxsw_mode.{h,cpp}` | `level3/` | 经 libcuda 的 RM 句柄读写计算抢占模式 |
+| `Lv1NameFiltered` | `cuda_queue.cpp` | 内核名单路由到 Level-1 |
+| `FireBar0PulseTimed` | `sm120_bar0_proxy.h`、`sm120_arena.cpp` | 诊断：脉冲期间读 GPU PTIMER |

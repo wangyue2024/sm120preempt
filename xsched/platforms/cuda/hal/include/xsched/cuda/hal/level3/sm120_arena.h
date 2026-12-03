@@ -38,7 +38,8 @@ public:
     /// xsched-bar0d proxy (DEF-10, see sm120_bar0_proxy.h).
     bool EnsureBar0Mapped();
     bool HasBar0() const { return bar0_ != nullptr || proxy_fd_ >= 0; }
-    bool FireEvictPulse();
+    /// `ptimer` (optional): GPU PTIMER at the pulse, 0 when unknown (BAR0 proxy).
+    bool FireEvictPulse(uint64_t *ptimer = nullptr);
 
     bool     IsDiscovered()    const { return discovered_; }
     bool     IsHookPatched()   const { return hook_patched_; }

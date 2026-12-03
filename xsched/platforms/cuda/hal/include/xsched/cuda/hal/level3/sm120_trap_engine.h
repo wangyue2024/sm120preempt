@@ -104,8 +104,24 @@ public:
 
     bool Init();
     bool IsReady() const { return ready_; }
+    CUdevice Device() const { return dev_; }
     bool HasBar0() const { return arena_.HasBar0(); }
     bool FireEvictPulse();
+    /// Phase D / H-03 (2026-12, rd_followup K-18, K-21): wait until THIS context is resident on
+    /// the GR engine and executing, by syncing a 4-byte linear host-to-device copy on a private
+    /// stream (small linear copies only execute while the context is resident). Called right before
+    /// a pulse so the pulse lands on this context and not on a context switch in progress.
+    /// XSCHED_SM120_RESIDENCY_FENCE=0 disables it. Returns the fence time in microseconds (-1: off/failed).
+    int64_t ResidencyFence();
+    /// H-03' (2026-12): keep THIS context busy across a pulse so it cannot go idle and start a
+    /// context switch-out exactly when the pulse arrives. Launches a 1-CTA hold kernel (polls a
+    /// host-mapped flag, bounded ~20 ms) on a private stream; EndPulseHold releases it.
+    /// XSCHED_SM120_PULSE_HOLD=0 disables it. Returns a token (0: not held).
+    uint32_t BeginPulseHold();
+    void EndPulseHold(uint32_t token);
+    /// K-82: wait until the hold kernel's heartbeat shows this context continuously resident for
+    /// streak_us (false on timeout or without a hold kernel).
+    bool WaitResidentStreak(int64_t streak_us, int64_t timeout_us);
     void RestoreOriginal();
 
     int SmCount() const { return sm_count_; }
@@ -134,8 +150,20 @@ public:
     /// state histogram, read through a private stream with a timeout and without taking locks.
     void DumpStreams(const char *why);
     static void DumpAll(const char *why);
+    /// N2: add the device memory held by this engine's stream contexts.
+    void AddMemUsage(size_t *ctrl, size_t *arena, size_t *retired, size_t *streams);
 
 private:
+    CUstream hold_stream_ = nullptr;
+    volatile uint32_t *hold_flag_host_ = nullptr;
+    CUdeviceptr hold_flag_dev_ = 0;
+    uint32_t hold_token_ = 0;
+    std::atomic<bool> hold_active_{false};   // a hold kernel is outstanding (heartbeat valid)
+    CUfunction hold_fn_ = nullptr;
+    CUstream fence_stream_ = nullptr;
+    CUdeviceptr fence_dev_ = 0;
+    uint32_t *fence_host_ = nullptr;
+    std::mutex fence_mu_;
     void WatchdogLoop(int64_t stall_ms);
     bool EmitStaticHandler();
     bool LoadHelperModule();
@@ -157,6 +185,20 @@ private:
 };
 
 /// @brief Per-stream state owning zero-copy u_control and dynamic compact-slot pooled u_arena.
+/// D3 (2026-12): suspension batching. Between Begin() and End() on a thread (the scheduler executor's
+/// suspension loop, via preempt::SuspendBatch), Level-3 queues defer their preemption (Defer); End()
+/// preempts the deferred streams of each engine with one pulse (Sm120StreamContext::PreemptBatch).
+/// Only with XSCHED_SM120_BATCH_PREEMPT=1. FlushIfPending(): a queue about to synchronize / restore
+/// flushes the batch first; Forget(): a destroyed stream leaves the batch.
+namespace batch
+{
+void Begin();
+void End();
+bool Defer(Sm120StreamContext *st, Sm120PreemptMode mode);
+void FlushIfPending(Sm120StreamContext *st);
+void Forget(Sm120StreamContext *st);
+} // namespace batch
+
 class Sm120StreamContext
 {
 public:
@@ -205,6 +247,11 @@ public:
 
     /// @brief Evict running/queued waves on this stream with 1 single BAR0 pulse.
     bool PreemptStream(Sm120PreemptMode mode);
+    /// @brief D3 (2026-12): evict several streams of ONE engine with a single pulse: arm all (cmd
+    /// written), one fenced pulse, confirm each drain. Falls back to PreemptStream() per stream for a
+    /// single item, mixed engines or with the context pulse gate off.
+    static bool PreemptBatch(const std::vector<std::pair<Sm120StreamContext *, Sm120PreemptMode>> &items);
+    const Sm120TrapEngine *Engine() const { return engine_.get(); }
 
     /// @brief Configure control header for 0-pulse BPT.TRAP restore / Mode 1 replay.
     /// Returns active_kernel_idx (0 if none was recorded).
@@ -233,6 +280,8 @@ public:
     /// no warp inside Cave 1). Cheap when no restore was prepared since the last positive answer.
     /// Takes mu_ with a bounded try-lock; returns false if it cannot be taken in time.
     bool RestoreQuiescent();
+    /// N2: add this context's control-block, live-arena and retired-arena bytes.
+    void MemUsage(size_t *ctrl, size_t *arena, size_t *retired) const;
     /// DEF-41: the queue was found idle while suspended (nothing of it on the GPU).
     void NoteQuiescent();
     /// Diagnostics (DumpStreams): host-side stage of the trap operation in progress, 0 = none.
@@ -241,6 +290,11 @@ public:
     volatile uint32_t *ControlHostPtr() const { return reinterpret_cast<volatile uint32_t *>(ctrl_host_); }
 
 private:
+    bool ArmPreemptLocked(Sm120PreemptMode mode);
+    bool EnsureArenaBackedLocked();
+    void ReleaseArenaBackingLocked();
+    void ConfirmPreemptLocked();
+    static void WarnPulseFailed();
     bool EnsureControlCapacity(uint32_t num_ctas);
     bool EnsureArenaPool(size_t required_bytes);
     bool ReadHeaderLocked(Sm120ControlHeader *out) const;
@@ -265,6 +319,11 @@ private:
     size_t window_max_required_ = 0;          // largest arena requirement in the trim window
     uint32_t window_syncs_ = 0;               // synchronizations in the trim window
     std::vector<CUdeviceptr> retired_arenas_;
+    size_t retired_bytes_ = 0;               // N2: bytes in retired_arenas_
+    bool arena_lazy_ = false;                // N2: VMM-reserved arena, physical backing at arm time
+    size_t arena_need_ = 0;                  // N2: largest arena requirement to back
+    size_t arena_mapped_ = 0;                // N2: physically backed bytes from arena_dev_
+    std::vector<std::pair<CUmemGenericAllocationHandle, size_t>> arena_chunks_;
     std::vector<CUdeviceptr> retired_ctrls_;
     uint8_t *layout_stage_ = nullptr;
     size_t layout_stage_cursor_ = 0;
@@ -294,7 +353,16 @@ private:
     bool CopyMirrorAsync(uint32_t cmd, uint32_t is_restore_wave, bool both_words, CUstream stream);
     std::atomic<int> stage_{0};
     std::atomic<int64_t> stage_since_us_{0};
+    std::atomic<int64_t> stage_since_ns_{0};
     void SetStage(int stage);
+    // Phase D (2026-12, rd_followup K-18): small linear host-to-device copies (<= 16 KB) only execute
+    // while this context is resident on the GR engine, so with another context busy every control
+    // write waited ~1.5 ms for the next time slice. A 2-row 2D copy always runs on a copy engine:
+    // row 0 writes the target, row 1 the scratch tail of the control allocation.
+    CUdeviceptr ctrl_scratch_dev_ = 0;        // kCtrlScratchBytes at the end of the control allocation
+    uint8_t *wstage_ = nullptr;               // pinned ring of small write payloads (2 rows each)
+    uint32_t wstage_cursor_ = 0;
+    bool CtrlWriteAsync(CUdeviceptr dst, const void *src, size_t bytes);
 };
 
 } // namespace xsched::cuda::sm120

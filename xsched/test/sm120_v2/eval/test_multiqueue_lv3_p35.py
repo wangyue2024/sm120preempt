@@ -7,7 +7,15 @@ non-idempotent in-place updates (t.addmm_(a, t) -- a re-executed or half-restore
 result) and its own preemptor thread suspends and resumes it at random times. The final tensors must
 be bit-identical to a native run of the same sequence.
 
-usage: test_multiqueue_lv3_p35.py [--queues 3] [--steps 300] [--n 1024]
+usage: test_multiqueue_lv3_p35.py [--queues 3] [--steps 300] [--n 1024] [--preempt independent|group]
+
+--preempt group (D3, 2026-12): one preemptor suspends ALL queues together (as the scheduler does when a
+high-priority task arrives), bracketed by XSm120SuspendBatchBegin/End; with XSCHED_SM120_BATCH_PREEMPT=1
+the queues of the context are trapped by one pulse, otherwise one pulse per busy queue. Reports the
+group suspension latency (first Suspend call -> all queues suspended).
+--preempt sched: no preemptor thread; a high-priority queue submits a short GEMM every ~gap and the
+in-process scheduler (XSCHED_SCHEDULER=LCL XSCHED_POLICY=HPF, set in the environment) suspends all
+low-priority queues in one operation (the executor's SuspendBatch path). Reports the HP latency.
 """
 import argparse, ctypes, os, random, subprocess, sys, threading, time
 import torch
@@ -40,6 +48,7 @@ def recovery_pulses():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--queues", type=int, default=3)
+    ap.add_argument("--level", type=int, default=3, choices=[1, 3], help="XQueue level of the queues (D5-2 fault test)")
     ap.add_argument("--steps", type=int, default=300)
     ap.add_argument("--n", type=int, default=1024)
     ap.add_argument("--gap-us", type=float, default=1500.0)
@@ -48,6 +57,7 @@ def main():
     ap.add_argument("--watchdog-s", type=float, default=20.0, help="dump queue state if the run takes longer")
     ap.add_argument("--procs", type=int, default=1, help="run this many processes, each with --queues queues "
                                                           "(cross-process pulses; DEF-38 host-wide lock)")
+    ap.add_argument("--preempt", default="independent", choices=["independent", "group", "sched"])
     ap.add_argument("--rank", type=int, default=-1, help=argparse.SUPPRESS)
     ap.add_argument("--sync-dir", default="", help=argparse.SUPPRESS)
     a = ap.parse_args()
@@ -112,7 +122,17 @@ def main():
 
     from bench_mp_serving_p34 import Bridge
     xs = Bridge()
-    qs = [xs.create(s, 3) for s in streams]
+    if a.preempt == "sched":
+        if os.environ.get("XSCHED_SCHEDULER") != "LCL" or os.environ.get("XSCHED_POLICY") != "HPF":
+            print("[MULTIQ-LV3] --preempt sched needs XSCHED_SCHEDULER=LCL XSCHED_POLICY=HPF", flush=True)
+            return 2
+        qs = [xs.create(s, 3, prio=0) for s in streams]
+        hp_stream = torch.cuda.Stream()
+        hp_q = xs.create(hp_stream, 1, prio=2)
+        HA = torch.randn(512, 512, device="cuda")
+        torch.cuda.synchronize()
+    else:
+        qs = [xs.create(s, a.level) for s in streams]
     run_all()                                      # first launches (instrumentation)
     stop = threading.Event()
     n_pre = [0] * a.queues
@@ -127,7 +147,47 @@ def main():
             xs.pre.XQueueResume(xq, 0)
             n_pre[q] += 1
 
-    ths = [threading.Thread(target=preemptor, args=(q,), daemon=True) for q in range(a.queues)]
+    group_lat = []
+    hal = ctypes.CDLL("libhalcuda.so")
+    has_batch = hasattr(hal, "XSm120SuspendBatchBegin")
+
+    def group_preemptor():
+        rng = random.Random(100)
+        while not stop.is_set():
+            time.sleep(rng.uniform(0.3, 1.7) * a.gap_us / 1e6)
+            t1 = time.perf_counter()
+            if has_batch:
+                hal.XSm120SuspendBatchBegin()
+            for _, xq in qs:
+                xs.pre.XQueueSuspend(xq, 0)
+            if has_batch:
+                hal.XSm120SuspendBatchEnd()
+            group_lat.append(time.perf_counter() - t1)
+            time.sleep(a.hold_us / 1e6)
+            for _, xq in qs:
+                xs.pre.XQueueResume(xq, 0)
+            for q in range(a.queues):
+                n_pre[q] += 1
+
+    hp_lat = []
+
+    def hp_client():
+        rng = random.Random(7)
+        while not stop.is_set():
+            time.sleep(rng.uniform(0.3, 1.7) * a.gap_us / 1e6)
+            t1 = time.perf_counter()
+            with torch.cuda.stream(hp_stream):
+                HB = HA @ HA
+            hp_stream.synchronize()
+            hp_lat.append(time.perf_counter() - t1)
+            del HB
+
+    if a.preempt == "group":
+        ths = [threading.Thread(target=group_preemptor, daemon=True)]
+    elif a.preempt == "sched":
+        ths = [threading.Thread(target=hp_client, daemon=True)]
+    else:
+        ths = [threading.Thread(target=preemptor, args=(q,), daemon=True) for q in range(a.queues)]
     for th in ths:
         th.start()
     torch.cuda.synchronize()
@@ -154,6 +214,7 @@ def main():
         t_wait = time.time() + 120
         while len([f for f in os.listdir(a.sync_dir) if f.startswith("ready.")]) < a.procs and time.time() < t_wait:
             time.sleep(0.01)
+    print("[MULTIQ-LV3] STRESS_START", flush=True)   # D5-2 fault test: kill point reference
     t0 = time.perf_counter()
     got = run_all()
     wall = time.perf_counter() - t0
@@ -163,10 +224,31 @@ def main():
         th.join()
     for hwq, xq in qs:
         xs.destroy(hwq, xq)
+    if a.preempt == "sched":
+        xs.destroy(*hp_q)
     bad = [q for q in range(a.queues) if any(not torch.equal(x, y) for x, y in zip(got[q], gold[q]))]
     ok = det and valid and not bad
     mode = os.environ.get("XSCHED_SM120_CTX_PULSE_GATE", "1")
     tag = f" rank={a.rank}" if a.rank >= 0 else ""
+    if a.preempt == "sched":
+        bops, bst = ctypes.c_uint64(0), ctypes.c_uint64(0)
+        if hasattr(hal, "XSm120BatchStats"):
+            hal.XSm120BatchStats(ctypes.byref(bops), ctypes.byref(bst))
+        hl = sorted(hp_lat)
+        pct = lambda p: hl[min(len(hl) - 1, int(p * len(hl)))] * 1e3 if hl else float("nan")
+        tag += f" preempt=sched batch={os.environ.get('XSCHED_SM120_BATCH_PREEMPT', '0')}"
+        print(f"[MULTIQ-LV3 SCHED] hp requests {len(hl)} | hp latency p50 {pct(0.5):.3f} p90 {pct(0.9):.3f} "
+              f"p99 {pct(0.99):.3f} max {pct(1.0):.3f} ms | batched pulses {bops.value} streams {bst.value}", flush=True)
+    if a.preempt == "group":
+        bops, bst = ctypes.c_uint64(0), ctypes.c_uint64(0)
+        if hasattr(hal, "XSm120BatchStats"):
+            hal.XSm120BatchStats(ctypes.byref(bops), ctypes.byref(bst))
+        gl = sorted(group_lat)
+        pct = lambda p: gl[min(len(gl) - 1, int(p * len(gl)))] * 1e3 if gl else float("nan")
+        batch_env = os.environ.get("XSCHED_SM120_BATCH_PREEMPT", "0")
+        tag += f" preempt=group batch={batch_env}"
+        print(f"[MULTIQ-LV3 GROUP] suspensions {len(gl)} | group suspend p50 {pct(0.5):.3f} p90 {pct(0.9):.3f} "
+              f"p99 {pct(0.99):.3f} max {pct(1.0):.3f} ms | batched pulses {bops.value} streams {bst.value}", flush=True)
     print(f"[MULTIQ-LV3 q={a.queues}{tag} pulse_gate={mode}] {'PASS' if ok else 'FAIL'} | steps {a.steps} | "
           f"wrong queues {bad} | preemptions {n_pre} | pulses {pulses_fired()} recovery pulses {recovery_pulses()} | wall {wall:.2f}s | checkpoints {len(gold[0])} valid {valid} | native deterministic {det}", flush=True)
     return 0 if ok else 1

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <cstring>
 #include <map>
 #include <thread>
@@ -12,6 +13,7 @@
 #include <vector>
 
 #include <cuxtra/cuxtra.h>
+#include "xsched/preempt/hal/suspend_batch.h"
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -32,6 +34,12 @@
 
 namespace xsched::cuda::sm120
 {
+
+// Phase D (2026-12): 2-row copy-engine control writes (Sm120StreamContext::CtrlWriteAsync).
+static constexpr size_t kCtrlScratchBytes = 32768;   // scratch tail of the control allocation
+static constexpr size_t kCeLinearMinBytes = 32768;   // linear HtoD copies of >= 32 KB already use a CE
+static constexpr size_t kWStageSlot = 64;            // payload <= 32 B + the row-1 source
+static constexpr size_t kWStageSlots = 64;
 
 namespace
 {
@@ -653,6 +661,36 @@ bool Sm120TrapEngine::LoadHelperModule()
         "    st.global.cg.u64 [%rd1 + 24], %rd0;\n"
         "DONE:\n"
         "    ret;\n"
+        "}\n"
+        // H-03' pulse hold: wait until *flag >= token (host-mapped), at most p_max_ns (%globaltimer).
+        // K-82: thread 0 also bumps a heartbeat counter at p_flag + 8 (host-mapped) on every iteration,
+        // so the host can tell whether this context is resident right now and for how long.
+        // K-110: the bound is time-based and set by the host (XSCHED_SM120_HOLD_MAX_US, default 20 ms, the
+        // old ~100k-iteration bound): a hold whose process was killed spins until then on host memory.
+        ".visible .entry sm120_hold(.param .u64 p_flag, .param .u32 p_token, .param .u64 p_max_ns) {\n"
+        "    .reg .u64 %rd<7>;\n"
+        "    .reg .u32 %r<5>;\n"
+        "    .reg .pred %p<3>;\n"
+        "    ld.param.u64 %rd1, [p_flag];\n"
+        "    ld.param.u32 %r1, [p_token];\n"
+        "    ld.param.u64 %rd4, [p_max_ns];\n"
+        "    mov.u64 %rd3, 0;\n"
+        "    mov.u32 %r4, %tid.x;\n"
+        "    setp.eq.u32 %p2, %r4, 0;\n"
+        "    mov.u64 %rd5, %globaltimer;\n"
+        "HLOOP:\n"
+        "    ld.volatile.global.u32 %r2, [%rd1];\n"
+        "    setp.ge.u32 %p0, %r2, %r1;\n"
+        "    @%p0 bra HDONE;\n"
+        "    add.u64 %rd3, %rd3, 1;\n"
+        "    @%p2 st.volatile.global.u64 [%rd1+8], %rd3;\n"
+        "    nanosleep.u32 200;\n"
+        "    mov.u64 %rd6, %globaltimer;\n"
+        "    sub.u64 %rd6, %rd6, %rd5;\n"
+        "    setp.lt.u64 %p1, %rd6, %rd4;\n"
+        "    @%p1 bra HLOOP;\n"
+        "HDONE:\n"
+        "    ret;\n"
         "}\n";
     if (Driver::ModuleLoadData(&helper_mod_, kCondClearPtx) != CUDA_SUCCESS || !helper_mod_) {
         XWARN("sm120_trap_engine: failed to load cond_clear_hdr PTX helper");
@@ -663,6 +701,7 @@ bool Sm120TrapEngine::LoadHelperModule()
         XWARN("sm120_trap_engine: failed to resolve sm120_cond_clear_hdr");
         return false;
     }
+    if (Driver::ModuleGetFunction(&hold_fn_, helper_mod_, "sm120_hold") != CUDA_SUCCESS) hold_fn_ = nullptr;
     return true;
 }
 
@@ -714,10 +753,87 @@ void Sm120TrapEngine::RestoreOriginal()
 
 static std::atomic<uint64_t> g_pulses_fired{0};
 
+namespace {
+// A3 (rd_followup K-108): XSCHED_SM120_PULSE_LOG=<prefix> records CLOCK_REALTIME right before and after
+// every BAR0 pulse plus the GPU PTIMER read during the pulse (0 via the BAR0 proxy), and writes
+// "<before_ns> <after_ns> <ptimer_ns>" lines to <prefix>.<pid> at exit, to be lined up with the FECS
+// context-switch trace (same PTIMER clock).
+struct PulseLog
+{
+    std::mutex mu;
+    std::vector<std::tuple<int64_t, int64_t, uint64_t>> v;
+    // With XSCHED_SM120_EVICT_STATS=1: one "<ptimer of the round's last pulse> <evicted> <drained>" record per
+    // confirmed suspension, written to <prefix>.<pid>.rounds (A3 / K-109).
+    std::vector<std::tuple<uint64_t, uint32_t, uint32_t>> rounds;
+    std::atomic<uint64_t> last_ptimer{0};
+    std::string path;
+    PulseLog()
+    {
+        const char *p = getenv("XSCHED_SM120_PULSE_LOG");
+        if (p == nullptr || p[0] == '\0') return;
+        path = std::string(p) + "." + std::to_string(getpid());
+        v.reserve(1u << 20);
+    }
+    ~PulseLog()
+    {
+        if (path.empty()) return;
+        FILE *f = fopen(path.c_str(), "w");
+        if (f == nullptr) return;
+        for (const auto &e : v) {
+            fprintf(f, "%lld %lld %llu\n", static_cast<long long>(std::get<0>(e)), static_cast<long long>(std::get<1>(e)),
+                    static_cast<unsigned long long>(std::get<2>(e)));
+        }
+        fclose(f);
+        if (rounds.empty()) return;
+        FILE *g = fopen((path + ".rounds").c_str(), "w");
+        if (g == nullptr) return;
+        for (const auto &r : rounds) {
+            fprintf(g, "%llu %u %u\n", static_cast<unsigned long long>(std::get<0>(r)), std::get<1>(r), std::get<2>(r));
+        }
+        fclose(g);
+    }
+};
+PulseLog &PulseLogInstance()
+{
+    static PulseLog log;
+    return log;
+}
+void RecordPulseRound(uint32_t evicted, uint32_t drained)
+{
+    PulseLog &plog = PulseLogInstance();
+    if (plog.path.empty()) return;
+    const uint64_t pt = plog.last_ptimer.exchange(0, std::memory_order_relaxed);
+    if (pt == 0) return;                       // no pulse in this round
+    std::lock_guard<std::mutex> lk(plog.mu);
+    if (plog.rounds.size() < (1u << 20)) plog.rounds.emplace_back(pt, evicted, drained);
+}
+
+int64_t RealtimeNs()
+{
+    timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    return static_cast<int64_t>(t.tv_sec) * 1000000000LL + t.tv_nsec;
+}
+}  // namespace
+
 bool Sm120TrapEngine::FireEvictPulse()
 {
-    const bool ok = arena_.FireEvictPulse();
+    // Test knob (rd_followup K-61): XSCHED_SM120_TEST_NO_PULSE=1 never fires the BAR0 pulse (the cmd
+    // is still written: CTAs that have not started drain at the Entry Guardian and are relaunched).
+    static const bool no_pulse = GetEnvOption("XSCHED_SM120_TEST_NO_PULSE", false);
+    if (no_pulse) return false;
+    static PulseLog &plog = PulseLogInstance();
+    const bool logging = !plog.path.empty();
+    const int64_t t0 = logging ? RealtimeNs() : 0;
+    uint64_t ptimer = 0;
+    const bool ok = arena_.FireEvictPulse(logging ? &ptimer : nullptr);
     if (ok) g_pulses_fired.fetch_add(1, std::memory_order_relaxed);
+    if (ok && logging) {
+        const int64_t t1 = RealtimeNs();
+        std::lock_guard<std::mutex> lk(plog.mu);
+        if (plog.v.size() < (1u << 20)) plog.v.emplace_back(t0, t1, ptimer);
+        plog.last_ptimer.store(ptimer, std::memory_order_relaxed);
+    }
     return ok;
 }
 
@@ -1240,6 +1356,12 @@ bool Sm120TrapEngine::EmitStaticHandler()
 
     if (!arena_.PatchHandlerHook(cave_va[0])) return false;
 
+    // D5-2 diagnostics (K-103): addresses of the patched caves (compare MPS clients).
+    XINFO("sm120_trap_engine: pid %d cave VAs %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx %#llx",
+          static_cast<int>(getpid()),
+          (unsigned long long)cave_va[0], (unsigned long long)cave_va[1], (unsigned long long)cave_va[2],
+          (unsigned long long)cave_va[3], (unsigned long long)cave_va[4], (unsigned long long)cave_va[5],
+          (unsigned long long)cave_va[6], (unsigned long long)cave_va[7], (unsigned long long)cave_va[8]);
     XINFO("sm120_trap_engine: installed static 9-cave engine "
           "(c0=%zu/%u c1=%zu/%u c2=%zu/%u c3=%zu/%u c4=%zu/%u c5=%zu/%u c6=%zu/%u c7=%zu/%u c8=%zu/%u)",
           c0.size(), all_caves[cidx[0]].capacity_instrs,
@@ -1399,6 +1521,9 @@ std::string TenantFile(const std::string &bus, int pid, const std::string &start
 class TenantGuard
 {
 public:
+    /// This process is a client of an MPS server (as of the last process-list check).
+    bool SelfMps() const { return self_mps_.load(std::memory_order_relaxed); }
+
     static TenantGuard &Instance()
     {
         static auto *g = new TenantGuard();   // leaked (DEF-33)
@@ -1412,6 +1537,22 @@ public:
             return v != nullptr && strcasecmp(v, "allow") == 0;
         }();
         return allow;
+    }
+
+    /// 2026-12 (rd_followup K-32): XSCHED_SM120_FOREIGN_CTX=fence keeps Level-3 pulses enabled while
+    /// foreign COMPUTE processes are on the GPU, relying on the residency fence (each pulse fires only
+    /// right after this context was observed executing on GR, so another context is not resident).
+    /// Foreign GRAPHICS processes still withhold pulses (not validated). Requires the fence to be on.
+    static bool ForeignFence()
+    {
+        // Default since 2026-12-03 (rd_followup K-105): unset == fence. `block` restores the DEF-40 behaviour
+        // (no pulse while any foreign context is on the GPU); `allow` also pulses next to graphics clients.
+        static const bool fence = [] {
+            const char *v = getenv("XSCHED_SM120_FOREIGN_CTX");
+            const bool want = (v == nullptr || v[0] == '\0' || strcasecmp(v, "fence") == 0);
+            return want && GetEnvOption("XSCHED_SM120_RESIDENCY_FENCE", true);
+        }();
+        return fence;
     }
 
     /// The poller runs unless both checks (foreign contexts, Level-3 peers) are switched off.
@@ -1504,7 +1645,17 @@ public:
     bool PulseAllowed(CUdevice dev)
     {
         if (!Enabled()) return true;
-        static const bool sync_check = GetEnvOption("XSCHED_SM120_FOREIGN_SYNC_CHECK", true);
+        // K-105: in fence mode the residency fence + heartbeat gate keep pulses off other contexts, so the
+        // per-pulse NVML query (~30 us, K-46) defaults to the poller's cached state there.
+        // As an MPS client the synchronous check stays on: a non-XSched client of our MPS server shares our
+        // hardware context, so neither the fence nor the heartbeat gate can keep a pulse off it.
+        static const int sync_env = [] {
+            const char *v = getenv("XSCHED_SM120_FOREIGN_SYNC_CHECK");
+            if (v == nullptr || v[0] == '\0') return -1;
+            return GetEnvOption("XSCHED_SM120_FOREIGN_SYNC_CHECK", true) ? 1 : 0;
+        }();
+        const bool sync_check = sync_env >= 0 ? sync_env == 1
+                                              : (!ForeignFence() || self_mps_.load(std::memory_order_relaxed));
         std::string bus;
         NvmlDev nvml = nullptr;
         bool display = false, self_lv3 = false;
@@ -1525,6 +1676,8 @@ public:
     }
 
 private:
+    std::atomic<bool> self_mps_{false};   // this process is a client of an MPS server (last poll)
+
     struct Dev
     {
         std::string bus;
@@ -1585,10 +1738,14 @@ private:
         unsigned int pids[512];
         unsigned int np = 0;
         NvmlProcInfo info[256];
+        std::set<unsigned int> gfx_pids;
         for (auto fn : {n.compute, n.graphics}) {
             unsigned int cnt = 256;
             if (fn(nvml, &cnt, info) == 0) {
-                for (unsigned int k = 0; k < cnt && np < 512; ++k) pids[np++] = info[k].pid;
+                for (unsigned int k = 0; k < cnt && np < 512; ++k) {
+                    pids[np++] = info[k].pid;
+                    if (fn == n.graphics) gfx_pids.insert(info[k].pid);
+                }
             } else if (!ForeignAllowed()) {
                 foreign = true;                        // too many processes or an error: block
                 *desc = "NVML process query failed";
@@ -1606,6 +1763,7 @@ private:
             }
         }
         const bool self_mps = mps_pids.count(static_cast<unsigned int>(getpid())) != 0;
+        self_mps_.store(self_mps, std::memory_order_relaxed);
         const int64_t now = MonoUs();
         std::lock_guard<std::mutex> lk(cache_mu_);
         for (unsigned int k = 0; k < np; ++k) {
@@ -1627,8 +1785,12 @@ private:
                 pc.checked_us = now;
             }
             const char *why = nullptr;
-            if (pc.cls == 1 && !ForeignAllowed()) {
-                why = "";
+            // A non-XSched client of our own MPS server runs inside our hardware context: the residency
+            // fence cannot tell it apart, so it withholds pulses in fence mode too (K-107: with fence as
+            // the default, v39 SYN-mps-lv3 hit Xid 109 CTX SWITCH TIMEOUT on the MPS server).
+            const bool same_ctx = self_mps && mps_pids.count(pid) != 0;
+            if (pc.cls == 1 && !ForeignAllowed() && !(ForeignFence() && gfx_pids.count(pid) == 0 && !same_ctx)) {
+                why = gfx_pids.count(pid) ? " (graphics)" : (same_ctx ? " (client of our MPS server)" : "");
             } else if (pc.cls == 2 && self_lv3 && !PeersAllowed() && !(self_mps && mps_pids.count(pid)) &&
                        !PeerQuiescent(pc.lv3_file)) {
                 // Two busy Level-3 processes are two time-sliced contexts: a context switch that
@@ -1781,6 +1943,10 @@ struct HostPulseGuard
 
 // Recovery pulses fired by PreemptStream() (XSm120RecoveryPulses()).
 static std::atomic<uint64_t> g_recovery_pulses{0};
+// A3 (K-108): XSCHED_SM120_EVICT_STATS=1 reads the control header once after each confirmed suspension
+// (one extra DtoH) and sums how the stream drained: CTAs saved by Mode 5 (evicted), CTAs that exited at
+// the Entry Guardian (drained) and Mode 1 exits.
+static std::atomic<uint64_t> g_ev_rounds{0}, g_ev_evicted{0}, g_ev_drained{0}, g_ev_mode1{0}, g_ev_nonzero{0};
 
 static int64_t NowUs()
 {
@@ -1883,6 +2049,198 @@ void Sm120TrapEngine::DumpStreams(const char *why)
     FLUSH_XLOG();   // the dump is mostly needed when the process is about to be killed
 }
 
+static void WaitAtLeastUs(int64_t us);
+static std::atomic<uint64_t> g_fence_settles{0};   // pulses delayed by the fence settle (K-77)
+static std::atomic<uint64_t> g_fence_resettles{0}; // re-check fence found the context switched out again (K-80)
+static std::atomic<uint64_t> g_hb_gates{0};        // pulses released by the heartbeat streak (K-82)
+static std::atomic<uint64_t> g_hb_timeouts{0};     // heartbeat streak not seen in time -> fence fallback
+static std::atomic<uint64_t> g_arena_maps{0};      // N2: lazy arena backing commits
+
+// K-82: wait until the hold kernel's heartbeat (hold_flag_host_ + 8) has advanced continuously for
+// streak_us (no gap longer than kGapUs between observed changes). Returns false on timeout.
+bool Sm120TrapEngine::WaitResidentStreak(int64_t streak_us, int64_t timeout_us)
+{
+    if (hold_flag_host_ == nullptr) return false;
+    constexpr int64_t kGapUs = 4;
+    const volatile uint64_t *hb =
+        reinterpret_cast<const volatile uint64_t *>(reinterpret_cast<const volatile uint8_t *>(hold_flag_host_) + 8);
+    using clk = std::chrono::steady_clock;
+    const auto t0 = clk::now();
+    auto last_change = t0, streak_start = t0;
+    uint64_t last = *hb;
+    bool running = false;
+    while (true) {
+        const uint64_t v = *hb;
+        const auto t = clk::now();
+        const auto us = [](clk::duration d) {
+            return std::chrono::duration_cast<std::chrono::microseconds>(d).count();
+        };
+        if (v != last) {
+            if (!running || us(t - last_change) > kGapUs) streak_start = t;
+            running = true;
+            last = v;
+            last_change = t;
+            if (us(t - streak_start) >= streak_us) return true;
+        } else if (running && us(t - last_change) > kGapUs) {
+            running = false;
+        }
+        if (us(t - t0) > timeout_us) return false;
+#if defined(__x86_64__)
+        __builtin_ia32_pause();
+#endif
+    }
+}
+
+int64_t Sm120TrapEngine::ResidencyFence()
+{
+    static const bool on = GetEnvOption("XSCHED_SM120_RESIDENCY_FENCE", true);
+    if (!on) return -1;
+    std::lock_guard<std::mutex> lock(fence_mu_);
+    ScopedCudaCtx guard(ctx_);
+    if (fence_stream_ == nullptr) {
+        int lo = 0, hi = 0;
+        Driver::CtxGetStreamPriorityRange(&lo, &hi);
+        void *h = nullptr;
+        if (Driver::StreamCreateWithPriority(&fence_stream_, CU_STREAM_NON_BLOCKING, hi) != CUDA_SUCCESS ||
+            Driver::MemAlloc_v2(&fence_dev_, 256) != CUDA_SUCCESS ||
+            Driver::MemHostAlloc(&h, 64, CU_MEMHOSTALLOC_PORTABLE) != CUDA_SUCCESS || h == nullptr) {
+            XWARN("sm120_trap_engine: residency fence unavailable");
+            fence_stream_ = nullptr;
+            return -1;
+        }
+        fence_host_ = static_cast<uint32_t *>(h);
+        *fence_host_ = 0;
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    ++*fence_host_;
+    // A 4-byte LINEAR copy on purpose: it runs on the GR engine, i.e. only while this context is resident.
+    if (Driver::MemcpyHtoDAsync_v2(fence_dev_, fence_host_, sizeof(uint32_t), fence_stream_) != CUDA_SUCCESS ||
+        Driver::StreamSynchronize(fence_stream_) != CUDA_SUCCESS) {
+        return -1;
+    }
+    const int64_t waited_us =
+        std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+    // rd_followup K-77 / H-07 (2026-12): a pulse that lands right after this context was switched back in
+    // (which is exactly when the fence completes if it had to wait) can corrupt the saved state of
+    // cutlass_80 WMMA GEMMs (vLLM decode shapes: ~0.5% of such GEMMs wrong while another context is busy;
+    // 0 with a 50 us delay). So if the fence had to wait (>= XSCHED_SM120_FENCE_SETTLE_MIN_US, default
+    // 20 us: the context was not resident when the fence was issued), let it run for
+    // XSCHED_SM120_FENCE_SETTLE_US (default 50 us; 0 disables) before the pulse. A fence that completes
+    // at once (context already resident, e.g. no other busy context) adds nothing.
+    static const int64_t settle_us = [] {
+        int64_t v = 50;
+        GetEnvInt64("XSCHED_SM120_FENCE_SETTLE_US", v);
+        return std::max<int64_t>(v, 0);
+    }();
+    static const int64_t settle_min_us = [] {
+        int64_t v = 20;
+        GetEnvInt64("XSCHED_SM120_FENCE_SETTLE_MIN_US", v);
+        return std::max<int64_t>(v, 0);
+    }();
+    if (settle_us > 0 && waited_us >= settle_min_us) {
+        // K-82: preferred - the hold kernel's heartbeat (bumped every few hundred ns while this context
+        // runs on GR) shows residency directly: wait for an uninterrupted streak of settle_us, then pulse
+        // while the heartbeat is fresh (a switch-out during the streak restarts it).
+        static const bool hb_gate = GetEnvOption("XSCHED_SM120_HEARTBEAT_GATE", true);
+        if (hb_gate && hold_active_.load(std::memory_order_acquire)) {
+            static const int64_t hb_timeout_us = [] {
+                int64_t v = 3000;
+                GetEnvInt64("XSCHED_SM120_HEARTBEAT_TIMEOUT_US", v);
+                return std::max<int64_t>(v, 100);
+            }();
+            if (WaitResidentStreak(settle_us, hb_timeout_us)) {
+                g_fence_settles.fetch_add(1, std::memory_order_relaxed);
+                g_hb_gates.fetch_add(1, std::memory_order_relaxed);
+                return waited_us;
+            }
+            g_hb_timeouts.fetch_add(1, std::memory_order_relaxed);
+        }
+        // K-80 (fallback): the settle widens the window between the residency check and the pulse; if
+        // this context is switched out during it (time slice end, a higher-priority graphics context),
+        // the pulse would hit the other context (5060 desktop under sustained GL load: Xid 31 on the GL
+        // client). So after the settle the fence is repeated once; a fence's own duration is a poor
+        // residency signal under graphics load (it always exceeded 20 us there), hence a single round.
+        static const bool recheck = GetEnvOption("XSCHED_SM120_FENCE_RECHECK", true);
+        for (int round = 0; round < 1; ++round) {
+            WaitAtLeastUs(settle_us);
+            if (!recheck) {
+                g_fence_settles.fetch_add(1, std::memory_order_relaxed);
+                break;
+            }
+            g_fence_settles.fetch_add(1, std::memory_order_relaxed);
+            const auto t1 = std::chrono::steady_clock::now();
+            ++*fence_host_;
+            if (Driver::MemcpyHtoDAsync_v2(fence_dev_, fence_host_, sizeof(uint32_t), fence_stream_) != CUDA_SUCCESS ||
+                Driver::StreamSynchronize(fence_stream_) != CUDA_SUCCESS) {
+                return -1;
+            }
+            const int64_t again_us =
+                std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t1).count();
+            if (again_us < settle_min_us) break;          // still resident: pulse now
+            g_fence_resettles.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+    return waited_us;
+}
+
+uint32_t Sm120TrapEngine::BeginPulseHold()
+{
+    // K-110: as an MPS client the hold kernel is off by default. It polls host-mapped memory owned by this
+    // process; if the process is killed mid-hold, MPS tears that memory down while the kernel still spins in
+    // the server's shared context, and the MMU fault takes down every client of the server (A=Level-3,
+    // B=Level-1: 7/60 rounds with the hold, 0/15 without). Clients of one MPS server are not time-sliced
+    // against each other; the fence + settle + re-check fallback still applies. XSCHED_SM120_PULSE_HOLD
+    // set explicitly wins.
+    static const int hold_env = [] {
+        const char *v = getenv("XSCHED_SM120_PULSE_HOLD");
+        if (v == nullptr || v[0] == '\0') return -1;
+        return GetEnvOption("XSCHED_SM120_PULSE_HOLD", true) ? 1 : 0;
+    }();
+    const bool on = hold_env >= 0 ? hold_env == 1 : !TenantGuard::Instance().SelfMps();
+    if (!on && hold_env < 0) {
+        static std::atomic<bool> logged{false};
+        if (!logged.exchange(true)) XINFO("sm120_trap_engine: MPS client: pulse hold kernel off (K-110)");
+    }
+    if (!on || hold_fn_ == nullptr) return 0;
+    std::lock_guard<std::mutex> lock(fence_mu_);
+    ScopedCudaCtx guard(ctx_);
+    if (hold_stream_ == nullptr) {
+        int lo = 0, hi = 0;
+        Driver::CtxGetStreamPriorityRange(&lo, &hi);
+        void *h = nullptr;
+        if (Driver::StreamCreateWithPriority(&hold_stream_, CU_STREAM_NON_BLOCKING, hi) != CUDA_SUCCESS ||
+            Driver::MemHostAlloc(&h, 64, CU_MEMHOSTALLOC_DEVICEMAP | CU_MEMHOSTALLOC_PORTABLE) != CUDA_SUCCESS ||
+            h == nullptr || Driver::MemHostGetDevicePointer_v2(&hold_flag_dev_, h, 0) != CUDA_SUCCESS) {
+            XWARN("sm120_trap_engine: pulse hold unavailable");
+            hold_stream_ = nullptr;
+            hold_fn_ = nullptr;
+            return 0;
+        }
+        hold_flag_host_ = static_cast<volatile uint32_t *>(h);
+        *hold_flag_host_ = 0;
+    }
+    uint32_t token = ++hold_token_;
+    static const uint64_t max_ns = [] {
+        int64_t v = 20000;
+        GetEnvInt64("XSCHED_SM120_HOLD_MAX_US", v);
+        return static_cast<uint64_t>(std::max<int64_t>(v, 100)) * 1000ull;
+    }();
+    uint64_t max_arg = max_ns;
+    void *args[] = {&hold_flag_dev_, &token, &max_arg};
+    if (Driver::LaunchKernel(hold_fn_, 1, 1, 1, 32, 1, 1, 0, hold_stream_, args, nullptr) != CUDA_SUCCESS) {
+        return 0;
+    }
+    hold_active_.store(true, std::memory_order_release);
+    return token;
+}
+
+void Sm120TrapEngine::EndPulseHold(uint32_t token)
+{
+    if (token == 0 || hold_flag_host_ == nullptr) return;
+    hold_active_.store(false, std::memory_order_release);
+    __atomic_store_n(hold_flag_host_, token, __ATOMIC_RELEASE);
+}
+
 void Sm120StreamContext::SetLv3Active(bool active)
 {
     if (!marked_lv3_ && active) return;
@@ -1900,11 +2258,56 @@ int Sm120StreamContext::Stage(int64_t *since_us) const
     return stage_.load(std::memory_order_relaxed);
 }
 
+// Phase A4 (2026-12): per-stage time accounting of PreemptStream / PrepareRestore. Every stage
+// change adds the time spent in the previous stage to a process-wide accumulator (sum, count, max);
+// read with XSm120StageStats(). Stage numbers: see PreemptStream / PrepareRestore.
+static constexpr int kStageSlots = 64;
+static std::atomic<uint64_t> g_stage_ns[kStageSlots];
+static std::atomic<uint64_t> g_stage_cnt[kStageSlots];
+static std::atomic<uint64_t> g_stage_max_ns[kStageSlots];
+
+static int64_t NowNs()
+{
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Phase D (D4-1, 2026-12): the suspend path waits a few tens of microseconds at a time. With the
+// default 50 us timer slack, sleep_for(25..30 us) actually sleeps ~75 us or more. Precise waiting
+// keeps the same minimum wait and drops the oversleep (spin with yield). XSCHED_SM120_PRECISE_WAIT=0
+// restores sleep_for.
+static void WaitAtLeastUs(int64_t us)
+{
+    static const bool precise = GetEnvOption("XSCHED_SM120_PRECISE_WAIT", true);
+    if (!precise) {
+        std::this_thread::sleep_for(std::chrono::microseconds(us));
+        return;
+    }
+    const int64_t until = NowNs() + us * 1000;
+    while (NowNs() < until) std::this_thread::yield();
+}
+
 void Sm120StreamContext::SetStage(int stage)
 {
-    stage_since_us_.store(NowUs(), std::memory_order_relaxed);
+    const int64_t now_ns = NowNs();
+    const int prev = stage_.load(std::memory_order_relaxed);
+    const int64_t prev_ns = stage_since_ns_.load(std::memory_order_relaxed);
+    if (prev > 0 && prev < kStageSlots && prev_ns > 0 && now_ns >= prev_ns) {
+        const uint64_t d = static_cast<uint64_t>(now_ns - prev_ns);
+        g_stage_ns[prev].fetch_add(d, std::memory_order_relaxed);
+        g_stage_cnt[prev].fetch_add(1, std::memory_order_relaxed);
+        uint64_t m = g_stage_max_ns[prev].load(std::memory_order_relaxed);
+        while (d > m && !g_stage_max_ns[prev].compare_exchange_weak(m, d, std::memory_order_relaxed)) {}
+    }
+    stage_since_ns_.store(now_ns, std::memory_order_relaxed);
+    stage_since_us_.store(now_ns / 1000, std::memory_order_relaxed);
     stage_.store(stage, std::memory_order_relaxed);
 }
+
+const int kStageSlotsExport = kStageSlots;
+uint64_t g_stage_ns_export(int i) { return g_stage_ns[i].load(std::memory_order_relaxed); }
+uint64_t g_stage_cnt_export(int i) { return g_stage_cnt[i].load(std::memory_order_relaxed); }
+uint64_t g_stage_max_export(int i) { return g_stage_max_ns[i].load(std::memory_order_relaxed); }
 
 void Sm120StreamContext::DiagDump(int idx) const
 {
@@ -2004,6 +2407,12 @@ Sm120StreamContext::Sm120StreamContext(CUcontext ctx, CUdevice dev,
         mirror_stage_ = static_cast<uint32_t *>(ms);
     }
 
+    void *ws = nullptr;
+    if (Driver::MemHostAlloc(&ws, kWStageSlots * kWStageSlot, CU_MEMHOSTALLOC_PORTABLE) == CUDA_SUCCESS && ws) {
+        memset(ws, 0, kWStageSlots * kWStageSlot);
+        wstage_ = static_cast<uint8_t *>(ws);
+    }
+
     void *stage = nullptr;
     if (Driver::MemHostAlloc(&stage, kLayoutStageBytes, CU_MEMHOSTALLOC_PORTABLE) == CUDA_SUCCESS && stage) {
         memset(stage, 0, kLayoutStageBytes);
@@ -2020,6 +2429,7 @@ Sm120StreamContext::Sm120StreamContext(CUcontext ctx, CUdevice dev,
 
 Sm120StreamContext::~Sm120StreamContext()
 {
+    batch::Forget(this);   // D3: drop a deferred preemption (waits for a batch in progress)
     if (engine_) engine_->UnregisterStream(this);
     CUcontext cur = nullptr;
     if (Driver::CtxGetCurrent(&cur) == CUDA_ERROR_DEINITIALIZED) {
@@ -2035,7 +2445,13 @@ Sm120StreamContext::~Sm120StreamContext()
         if (old_arena != 0) Driver::MemFree_v2(old_arena);
     }
     retired_arenas_.clear();
-    if (arena_dev_ != 0) {
+    retired_bytes_ = 0;
+    if (arena_dev_ != 0 && arena_lazy_) {
+        ReleaseArenaBackingLocked();
+        Driver::MemAddressFree(arena_dev_, arena_bytes_);
+        arena_dev_ = 0;
+        arena_bytes_ = 0;
+    } else if (arena_dev_ != 0) {
         Driver::MemFree_v2(arena_dev_);
         arena_dev_ = 0;
         arena_bytes_ = 0;
@@ -2060,6 +2476,10 @@ Sm120StreamContext::~Sm120StreamContext()
     if (mirror_stage_ != nullptr) {
         Driver::MemFreeHost(mirror_stage_);
         mirror_stage_ = nullptr;
+    }
+    if (wstage_ != nullptr) {
+        Driver::MemFreeHost(wstage_);
+        wstage_ = nullptr;
     }
 }
 
@@ -2099,10 +2519,44 @@ bool Sm120StreamContext::WriteHeaderSliceLocked(size_t offset, const void *src, 
     ScopedCudaCtx guard(ctx_);
     uint8_t *dst_pin = reinterpret_cast<uint8_t *>(ctrl_host_) + offset;
     memcpy(dst_pin, src, bytes);
-    if (Driver::MemcpyHtoDAsync_v2(ctrl_dev_ + offset, dst_pin, bytes, ctrl_op_stream_) != CUDA_SUCCESS) {
+    if (!CtrlWriteAsync(ctrl_dev_ + offset, dst_pin, bytes)) {
         return false;
     }
     return Driver::StreamSynchronize(ctrl_op_stream_) == CUDA_SUCCESS;
+}
+
+static const void *ZeroPinned();
+
+// Phase D (2026-12): see CtrlWriteAsync in the header. Two rows always take the copy-engine path
+// (measured on 580.95.05 / 595.99.02 for row pitches 128 B .. 64 MB); one row or a linear copy
+// <= 16 KB waits until this context is resident on GR. XSCHED_SM120_CE_2ROW=0 restores linear copies.
+bool Sm120StreamContext::CtrlWriteAsync(CUdeviceptr dst, const void *src, size_t bytes)
+{
+    static const bool two_row = GetEnvOption("XSCHED_SM120_CE_2ROW", true);
+    const bool zero_src = (src == ZeroPinned() && src != nullptr);
+    const size_t max_bytes = zero_src ? kCtrlScratchBytes : kWStageSlot / 2;
+    if (!two_row || bytes == 0 || bytes > max_bytes || bytes >= kCeLinearMinBytes || ctrl_scratch_dev_ == 0 ||
+        dst + bytes > ctrl_scratch_dev_ || (!zero_src && wstage_ == nullptr)) {
+        return Driver::MemcpyHtoDAsync_v2(dst, src, bytes, ctrl_op_stream_) == CUDA_SUCCESS;
+    }
+    const void *host = src;
+    if (!zero_src) {
+        // The slot must stay untouched until the copy executes: every caller synchronizes
+        // ctrl_op_stream_ after at most a handful of writes, far fewer than kWStageSlots.
+        uint8_t *slot = wstage_ + static_cast<size_t>(wstage_cursor_++ % kWStageSlots) * kWStageSlot;
+        memcpy(slot, src, bytes);
+        host = slot;
+    }
+    CUDA_MEMCPY2D c = {};
+    c.srcMemoryType = CU_MEMORYTYPE_HOST;
+    c.srcHost = host;
+    c.srcPitch = bytes;                         // row 1 reads the next `bytes` of the slot / zero page
+    c.dstMemoryType = CU_MEMORYTYPE_DEVICE;
+    c.dstDevice = dst;
+    c.dstPitch = static_cast<size_t>(ctrl_scratch_dev_ - dst);   // row 1 lands in the scratch tail
+    c.WidthInBytes = bytes;
+    c.Height = 2;
+    return Driver::Memcpy2DAsync_v2(&c, ctrl_op_stream_) == CUDA_SUCCESS;
 }
 
 bool Sm120StreamContext::EnsureControlCapacity(uint32_t num_ctas)
@@ -2119,9 +2573,10 @@ bool Sm120StreamContext::EnsureControlCapacity(uint32_t num_ctas)
 
     // Layout: [gate mirror: kGateMirrorEntries x 128 B][Sm120ControlHeader][CtaEntry x needed_ctas];
     // ctrl_dev_ (u_control) points at the header, the mirror sits at negative offsets from it.
-    const size_t new_bytes = AlignUpSize(kGateMirrorBytes + sizeof(Sm120ControlHeader) +
-                                         static_cast<size_t>(needed_ctas) * sizeof(Sm120CtaEntry),
-                                         4096ULL);
+    const size_t data_bytes = AlignUpSize(kGateMirrorBytes + sizeof(Sm120ControlHeader) +
+                                          static_cast<size_t>(needed_ctas) * sizeof(Sm120CtaEntry),
+                                          4096ULL);
+    const size_t new_bytes = data_bytes + kCtrlScratchBytes;   // + scratch tail for 2-row CE writes
     CUdeviceptr new_base = 0;
     if (Driver::MemAlloc_v2(&new_base, new_bytes) != CUDA_SUCCESS || new_base == 0) {
         return false;
@@ -2150,16 +2605,104 @@ bool Sm120StreamContext::EnsureControlCapacity(uint32_t num_ctas)
     }
 
     ctrl_dev_ = new_dev;
+    ctrl_scratch_dev_ = new_base + data_bytes;
     ctrl_bytes_ = new_bytes;
     ctrl_cta_cap_ = needed_ctas;
     if (ctrl_host_ != nullptr) ctrl_host_->max_ctas = needed_ctas;
     return true;
 }
 
+// N2 (2026-12, rd_followup K-64 / K-92 / K-96): XSCHED_SM120_ARENA_LAZY (default 1) reserves the arena's virtual range
+// once (stable VA for layouts, the kernel->arena map and the handler) and backs it with physical memory
+// only when a suspension is armed (EnsureArenaBackedLocked). Until the first suspension no arena memory
+// is committed, e.g. during vLLM's start-up profiling that sizes the KV cache from free memory.
+static bool ArenaLazy()
+{
+    // Default on since 2026-12-03 (rd_followup K-96: quick regression 133 / 133, vLLM KV budget restored).
+    static const bool v = GetEnvOption("XSCHED_SM120_ARENA_LAZY", true);
+    return v;
+}
+
+static size_t ArenaGranularity(CUdevice dev)
+{
+    CUmemAllocationProp prop = {};
+    prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
+    prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+    prop.location.id = dev;
+    size_t g = 0;
+    if (Driver::MemGetAllocationGranularity(&g, &prop, CU_MEM_ALLOC_GRANULARITY_MINIMUM) != CUDA_SUCCESS || g == 0) {
+        g = 2ULL << 20;
+    }
+    return g;
+}
+
+bool Sm120StreamContext::EnsureArenaBackedLocked()
+{
+    if (!arena_lazy_ || arena_dev_ == 0) return true;
+    const size_t gran = ArenaGranularity(dev_);
+    const size_t need = AlignUpSize(arena_need_, gran);
+    if (need <= arena_mapped_) return true;
+    if (need > arena_bytes_) return false;
+    ScopedCudaCtx guard(ctx_);
+    const size_t size = need - arena_mapped_;
+    CUmemAllocationProp prop = {};
+    prop.type = CU_MEM_ALLOCATION_TYPE_PINNED;
+    prop.location.type = CU_MEM_LOCATION_TYPE_DEVICE;
+    prop.location.id = dev_;
+    CUmemGenericAllocationHandle h = 0;
+    if (Driver::MemCreate(&h, size, &prop, 0) != CUDA_SUCCESS) return false;
+    if (Driver::MemMap(arena_dev_ + arena_mapped_, size, 0, h, 0) != CUDA_SUCCESS) {
+        Driver::MemRelease(h);
+        return false;
+    }
+    CUmemAccessDesc acc = {};
+    acc.location = prop.location;
+    acc.flags = CU_MEM_ACCESS_FLAGS_PROT_READWRITE;
+    if (Driver::MemSetAccess(arena_dev_ + arena_mapped_, size, &acc, 1) != CUDA_SUCCESS) {
+        Driver::MemUnmap(arena_dev_ + arena_mapped_, size);
+        Driver::MemRelease(h);
+        return false;
+    }
+    arena_chunks_.emplace_back(h, size);
+    arena_mapped_ = need;
+    g_arena_maps.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+void Sm120StreamContext::ReleaseArenaBackingLocked()
+{
+    size_t off = 0;
+    for (auto &c : arena_chunks_) {
+        Driver::MemUnmap(arena_dev_ + off, c.second);
+        Driver::MemRelease(c.first);
+        off += c.second;
+    }
+    arena_chunks_.clear();
+    arena_mapped_ = 0;
+}
+
 bool Sm120StreamContext::EnsureArenaPool(size_t required_bytes)
 {
     if (required_bytes > window_max_required_) window_max_required_ = required_bytes;
     if (required_bytes == 0) return true;
+    if (ArenaLazy()) {
+        if (required_bytes > arena_need_) arena_need_ = required_bytes;
+        if (arena_dev_ != 0) return arena_lazy_ && required_bytes <= arena_bytes_;
+        static const size_t reserve = [] {
+            int64_t gb = 32;
+            GetEnvInt64("XSCHED_SM120_ARENA_RESERVE_GB", gb);
+            return static_cast<size_t>(std::max<int64_t>(gb, 1)) << 30;
+        }();
+        if (required_bytes > reserve) return false;
+        CUdeviceptr va = 0;
+        if (Driver::MemAddressReserve(&va, reserve, ArenaGranularity(dev_), 0, 0) != CUDA_SUCCESS || va == 0) {
+            return false;
+        }
+        arena_dev_ = va;
+        arena_bytes_ = reserve;
+        arena_lazy_ = true;
+        return true;
+    }
     if (arena_dev_ != 0 && required_bytes <= arena_bytes_) return true;
 
     const size_t alloc_bytes = AlignUpSize(required_bytes, 65536ULL);
@@ -2169,10 +2712,29 @@ bool Sm120StreamContext::EnsureArenaPool(size_t required_bytes)
     }
     if (arena_dev_ != 0) {
         retired_arenas_.push_back(arena_dev_);
+        retired_bytes_ += arena_bytes_;
     }
     arena_dev_ = new_arena;
     arena_bytes_ = alloc_bytes;
     return true;
+}
+
+// N2 (2026-12, rd_followup K-64): device memory held by this stream context.
+void Sm120StreamContext::MemUsage(size_t *ctrl, size_t *arena, size_t *retired) const
+{
+    std::lock_guard<std::mutex> lock(mu_);
+    if (ctrl) *ctrl += ctrl_bytes_;
+    if (arena) *arena += arena_lazy_ ? arena_mapped_ : arena_bytes_;
+    if (retired) *retired += retired_bytes_;
+}
+
+void Sm120TrapEngine::AddMemUsage(size_t *ctrl, size_t *arena, size_t *retired, size_t *streams)
+{
+    std::lock_guard<std::mutex> lk(streams_mu_);
+    for (Sm120StreamContext *st : streams_) {
+        st->MemUsage(ctrl, arena, retired);
+        if (streams) ++*streams;
+    }
 }
 
 uint64_t Sm120StreamContext::LaunchSeq() const
@@ -2196,6 +2758,7 @@ size_t Sm120StreamContext::TrimArenas(uint64_t seq_before_sync)
             if (old_arena != 0 && Driver::MemFree_v2(old_arena) == CUDA_SUCCESS) freed += 1;
         }
         retired_arenas_.clear();
+        retired_bytes_ = 0;
     }
     constexpr uint32_t kWindowSyncs = 64;
     static const size_t kMinTrimBytes = []() {
@@ -2204,6 +2767,21 @@ size_t Sm120StreamContext::TrimArenas(uint64_t seq_before_sync)
         return static_cast<size_t>(mb < 0 ? 0 : mb) << 20;
     }();
     if (++window_syncs_ >= kWindowSyncs) {
+        if (arena_lazy_) {
+            // Lazy arena: keep the reservation (stable VA), release the physical backing if it is
+            // oversized for the recent window; it is re-committed at the next armed suspension.
+            if (arena_mapped_ > kMinTrimBytes && arena_mapped_ > 2 * window_max_required_) {
+                ScopedCudaCtx guard(ctx_);
+                freed += arena_mapped_;
+                XINFO("sm120_arena: released lazy arena backing %zu B (window max requirement %zu B)",
+                      arena_mapped_, window_max_required_);
+                ReleaseArenaBackingLocked();
+                arena_need_ = window_max_required_;
+            }
+            window_syncs_ = 0;
+            window_max_required_ = 0;
+            return freed;
+        }
         if (arena_dev_ != 0 && arena_bytes_ > kMinTrimBytes && arena_bytes_ > 2 * window_max_required_) {
             ScopedCudaCtx guard(ctx_);
             if (Driver::MemFree_v2(arena_dev_) == CUDA_SUCCESS) {
@@ -2429,14 +3007,61 @@ bool Sm120StreamContext::PreemptStream(Sm120PreemptMode mode)
     }
     SetStage(3);
     std::lock_guard<std::mutex> lock(mu_);
+    if (!ArmPreemptLocked(mode)) return false;
+
+    SetStage(50);   // H-03: hold this context busy + residency fence (pulse only while it runs on GR)
+    const uint32_t hold = engine_->BeginPulseHold();
+    engine_->ResidencyFence();
+    SetStage(51);   // A4: the pulse itself
+    const bool pulsed = engine_->FireEvictPulse();
+    engine_->EndPulseHold(hold);
+    if (!pulsed) {
+        WarnPulseFailed();
+        return false;
+    }
+    ConfirmPreemptLocked();
+    return true;
+}
+
+// At most one warning per second (a stopped proxy would otherwise log every pulse).
+void Sm120StreamContext::WarnPulseFailed()
+{
+    static std::atomic<int64_t> last_warn_ms{-1000000};
+    static std::atomic<uint64_t> failed{0};
+    const uint64_t n = failed.fetch_add(1) + 1;
+    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+    int64_t prev = last_warn_ms.load();
+    if (now_ms - prev >= 1000 && last_warn_ms.compare_exchange_strong(prev, now_ms)) {
+        XWARN("sm120_trap_engine: BAR0 pulse failed (%llu so far; run as root or start xsched-bar0d; "
+              "waiting for the kernel instead)", static_cast<unsigned long long>(n));
+    }
+}
+
+// D3 (2026-12): first part of PreemptStream - everything up to the pulse. Caller holds mu_ (and, with
+// the context pulse gate, the engine pulse mutex + host pulse lock, with no other restore in flight).
+// Returns false if no pulse may / needs to be fired for this stream.
+bool Sm120StreamContext::ArmPreemptLocked(Sm120PreemptMode mode)
+{
     if (!engine_->IsReady() || ctrl_dev_ == 0) return false;
+    // N2: a lazy arena gets its physical backing before the first trap can write to it; if that fails,
+    // no pulse (the suspension waits at the Level-1 boundary).
+    if (arena_lazy_ && !EnsureArenaBackedLocked()) {
+        static std::atomic<int> warned{0};
+        if (warned.fetch_add(1) < 3) {
+            XWARN("sm120_arena: cannot back the lazy arena (%zu B needed): suspension without a pulse", arena_need_);
+        }
+        return false;
+    }
     // DEF-40: no pulse while a context outside XSched is on the GPU (before any cmd write, so the
     // suspension behaves exactly like Level 1: running kernels complete).
     if (!TenantGuard::Instance().PulseAllowed(dev_)) return false;
     ScopedCudaCtx guard(ctx_);
+    SetStage(31);   // A4: read control header (DtoH + sync)
 
     Sm120ControlHeader hdr{};
     if (!ReadHeaderLocked(&hdr)) return false;
+    SetStage(32);   // A4: wait for a prior Mode 5 restore (if any)
 
     // If a prior Mode 5 restore is in flight, wait until all State B CTAs self-trapped & restored,
     // and all warps (including collaterally-trapped warps on the same SM) have drained Cave 1.
@@ -2452,12 +3077,13 @@ bool Sm120StreamContext::PreemptStream(Sm120PreemptMode mode)
                       hdr.restored_slots, hdr.evicted_slots, hdr.max_slots, hdr.trap_inflight);
                 break;
             }
-            std::this_thread::sleep_for(std::chrono::microseconds(25));
+            WaitAtLeastUs(25);
             if (!ReadHeaderLocked(&hdr)) break;
         }
     }
 
     is_restore_cmd_active_ = false;
+    SetStage(33);   // A4: queue the cmd / counter / mirror writes
 
     // Capture currently active arena VA as fallback; PrepareRestore will resolve the exact
     // arena recorded for active_kernel_idx in kernel_arena_map_.
@@ -2476,19 +3102,15 @@ bool Sm120StreamContext::PreemptStream(Sm120PreemptMode mode)
     ctrl_host_->drained_cnt = 0u;
     ctrl_host_->mode1_exit_cnt = 0u;
     ctrl_host_->overflow_err = 0u;
-    Driver::MemcpyHtoDAsync_v2(ctrl_dev_ + offsetof(Sm120ControlHeader, overflow_err),
-                               &ctrl_host_->overflow_err, sizeof(uint32_t), ctrl_op_stream_);
+    CtrlWriteAsync(ctrl_dev_ + offsetof(Sm120ControlHeader, overflow_err), &ctrl_host_->overflow_err, sizeof(uint32_t));
     if (was_restore_wave) {
-        Driver::MemcpyHtoDAsync_v2(ctrl_dev_ + offsetof(Sm120ControlHeader, evicted_slots),
-                                   &ctrl_host_->evicted_slots, sizeof(uint32_t), ctrl_op_stream_);
-        Driver::MemcpyHtoDAsync_v2(ctrl_dev_ + offsetof(Sm120ControlHeader, restored_slots),
-                                   &ctrl_host_->restored_slots, 3 * sizeof(uint32_t), ctrl_op_stream_);
+        CtrlWriteAsync(ctrl_dev_ + offsetof(Sm120ControlHeader, evicted_slots), &ctrl_host_->evicted_slots, sizeof(uint32_t));
+        CtrlWriteAsync(ctrl_dev_ + offsetof(Sm120ControlHeader, restored_slots), &ctrl_host_->restored_slots, 3 * sizeof(uint32_t));
     } else {
         ctrl_host_->active_kernel_idx = 0ULL;
-        Driver::MemcpyHtoDAsync_v2(ctrl_dev_ + 4, reinterpret_cast<uint8_t *>(ctrl_host_) + 4,
-                                   6 * sizeof(uint32_t), ctrl_op_stream_);
+        CtrlWriteAsync(ctrl_dev_ + 4, reinterpret_cast<uint8_t *>(ctrl_host_) + 4, 6 * sizeof(uint32_t));
     }
-    Driver::MemcpyHtoDAsync_v2(ctrl_dev_, ctrl_host_, sizeof(uint32_t), ctrl_op_stream_);
+    CtrlWriteAsync(ctrl_dev_, ctrl_host_, sizeof(uint32_t));
     // Gate mirror: cmd word only. is_restore_wave must NOT be written here: `hdr` may be stale (the
     // post-restore clear kernel can reset the header's is_restore_wave after it was read), and the
     // header itself only gets cmd from this function. Mirrors therefore follow exactly the header's
@@ -2499,7 +3121,7 @@ bool Sm120StreamContext::PreemptStream(Sm120PreemptMode mode)
     SetStage(5);
 
     if (was_mode5_restore) {
-        std::this_thread::sleep_for(std::chrono::microseconds(30));
+        WaitAtLeastUs(30);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
         while (ReadHeaderLocked(&hdr) && hdr.trap_inflight != 0u) {
             if (std::chrono::steady_clock::now() >= deadline) {
@@ -2507,26 +3129,19 @@ bool Sm120StreamContext::PreemptStream(Sm120PreemptMode mode)
                       hdr.trap_inflight);
                 break;
             }
-            std::this_thread::sleep_for(std::chrono::microseconds(25));
+            WaitAtLeastUs(25);
         }
-        std::this_thread::sleep_for(std::chrono::microseconds(30));
+        WaitAtLeastUs(30);
     }
+    return true;
+}
 
-    if (!engine_->FireEvictPulse()) {
-        // At most one warning per second (a stopped proxy would otherwise log every pulse).
-        static std::atomic<int64_t> last_warn_ms{-1000000};
-        static std::atomic<uint64_t> failed{0};
-        const uint64_t n = failed.fetch_add(1) + 1;
-        const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count();
-        int64_t prev = last_warn_ms.load();
-        if (now_ms - prev >= 1000 && last_warn_ms.compare_exchange_strong(prev, now_ms)) {
-            XWARN("sm120_trap_engine: BAR0 pulse failed (%llu so far; run as root or start xsched-bar0d; "
-                  "waiting for the kernel instead)", static_cast<unsigned long long>(n));
-        }
-        return false;
-    }
-
+// D3 (2026-12): last part of PreemptStream - after the pulse, wait until the stream drained (recovery
+// pulses on a stall). Caller holds mu_ (and the locks of ArmPreemptLocked).
+void Sm120StreamContext::ConfirmPreemptLocked()
+{
+    ScopedCudaCtx guard(ctx_);
+    Sm120ControlHeader hdr{};
     SetStage(6);
     // Test knob (OBS-21 investigation): XSCHED_SM120_TEST_EXTRA_PULSES="k,us" fires up to k additional
     // pulses, `us` microseconds apart, while the stream is still busy (what a recovery pulse does
@@ -2600,7 +3215,10 @@ bool Sm120StreamContext::PreemptStream(Sm120PreemptMode mode)
                                   "(ev=%u dr=%u m1=%u)",
                                   retries, static_cast<long long>(stall_us),
                                   hdr.evicted_slots, hdr.drained_cnt, hdr.mode1_exit_cnt);
+                            const uint32_t rhold = engine_->BeginPulseHold();
+                            engine_->ResidencyFence();
                             engine_->FireEvictPulse();
+                            engine_->EndPulseHold(rhold);
                             last_prog_tp = std::chrono::steady_clock::now();
                         }
                     }
@@ -2609,11 +3227,174 @@ bool Sm120StreamContext::PreemptStream(Sm120PreemptMode mode)
             std::this_thread::yield();
         }
     }
+    static const bool evict_stats = GetEnvOption("XSCHED_SM120_EVICT_STATS", false);
+    if (evict_stats && ReadHeaderLocked(&hdr)) {
+        g_ev_rounds.fetch_add(1, std::memory_order_relaxed);
+        g_ev_evicted.fetch_add(hdr.evicted_slots, std::memory_order_relaxed);
+        g_ev_drained.fetch_add(hdr.drained_cnt, std::memory_order_relaxed);
+        g_ev_mode1.fetch_add(hdr.mode1_exit_cnt, std::memory_order_relaxed);
+        if (hdr.evicted_slots > 0) g_ev_nonzero.fetch_add(1, std::memory_order_relaxed);
+        RecordPulseRound(hdr.evicted_slots, hdr.drained_cnt);
+    }
     // DEF-41: the stream drained (evicted / drained / completed): no Level-3 work of ours is on the
     // GPU until the next trap-managed launch.
     if (last_stream_ == nullptr || Driver::StreamQuery(last_stream_) == CUDA_SUCCESS) SetLv3Active(false);
+}
+
+// D3 (2026-12, rd_followup): batched suspension. The scheduler suspends all lower-priority queues of a
+// process in one operation; serially, every busy Level-3 queue of a context paid its own fence + pulse
+// + drain under the pulse mutex, and every pulse also trapped the other queues' warps while their cmd
+// was still 0 (they trap and return: the residual risk of K-27). Here all streams of one engine are
+// armed first (cmd written and synchronized), then ONE fenced pulse traps them all, then each stream's
+// drain is confirmed (the drains overlap on the GPU).
+static std::atomic<uint64_t> g_batch_ops{0};        // batched pulses
+static std::atomic<uint64_t> g_batch_streams{0};    // streams armed for batched pulses
+
+bool Sm120StreamContext::PreemptBatch(const std::vector<std::pair<Sm120StreamContext *, Sm120PreemptMode>> &items)
+{
+    if (items.empty()) return true;
+    Sm120TrapEngine *engine = items[0].first->engine_.get();
+    bool same_engine = true;
+    for (const auto &it : items) same_engine = same_engine && it.first->engine_.get() == engine;
+    if (items.size() == 1 || !same_engine || !Sm120TrapEngine::CtxPulseGate()) {
+        bool any = false;
+        for (const auto &it : items) any = it.first->PreemptStream(it.second) || any;
+        return any;
+    }
+    std::unique_lock<std::mutex> pulse_lock(engine->PulseMutex());
+    HostPulseGuard host_lock;   // destroyed before pulse_lock
+    host_lock.Lock(engine->Device());
+    engine->WaitOtherRestoresLocked(nullptr);   // batch members' own restores are awaited by their arm
+    std::vector<Sm120StreamContext *> armed;
+    for (const auto &it : items) {
+        Sm120StreamContext *st = it.first;
+        st->SetStage(3);
+        std::lock_guard<std::mutex> lk(st->mu_);
+        if (st->ArmPreemptLocked(it.second)) {
+            st->SetStage(52);   // D3: armed, waiting for the batch pulse
+            armed.push_back(st);
+        } else {
+            st->SetStage(0);
+        }
+    }
+    if (armed.empty()) return false;
+    Sm120StreamContext *lead = armed[0];
+    lead->SetStage(50);
+    const uint32_t hold = engine->BeginPulseHold();
+    engine->ResidencyFence();
+    lead->SetStage(51);
+    const bool pulsed = engine->FireEvictPulse();
+    engine->EndPulseHold(hold);
+    if (!pulsed) {
+        WarnPulseFailed();
+        for (Sm120StreamContext *st : armed) st->SetStage(0);
+        return false;
+    }
+    g_batch_ops.fetch_add(1, std::memory_order_relaxed);
+    g_batch_streams.fetch_add(armed.size(), std::memory_order_relaxed);
+    for (Sm120StreamContext *st : armed) {
+        std::lock_guard<std::mutex> lk(st->mu_);
+        st->ConfirmPreemptLocked();
+        st->SetStage(0);
+    }
     return true;
 }
+
+namespace batch
+{
+namespace
+{
+struct Pending
+{
+    Sm120StreamContext *st;
+    Sm120PreemptMode mode;
+    std::thread::id tid;
+};
+std::mutex g_mu;                  // held while a batch is processed: Forget() waits for it
+std::vector<Pending> g_pending;   // deferred preemptions of all threads (a few entries)
+thread_local int t_depth = 0;
+
+bool Enabled()
+{
+    // Default on since 2026-12-03 (rd_followup K-105: K-45 / K-51 / K-48 data; no effect with one busy stream).
+    static const bool v = GetEnvOption("XSCHED_SM120_BATCH_PREEMPT", true);
+    return v;
+}
+
+// Caller holds g_mu.
+void FlushThreadLocked(std::thread::id tid)
+{
+    std::vector<std::pair<Sm120StreamContext *, Sm120PreemptMode>> mine;
+    for (auto it = g_pending.begin(); it != g_pending.end();) {
+        if (it->tid == tid) {
+            mine.emplace_back(it->st, it->mode);
+            it = g_pending.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    // Group by engine (one group per CUDA context), preserving the order of the suspensions.
+    while (!mine.empty()) {
+        const Sm120TrapEngine *e = mine[0].first->Engine();
+        std::vector<std::pair<Sm120StreamContext *, Sm120PreemptMode>> group, rest;
+        for (auto &m : mine) (m.first->Engine() == e ? group : rest).push_back(m);
+        Sm120StreamContext::PreemptBatch(group);
+        mine.swap(rest);
+    }
+}
+} // namespace
+
+void Begin()
+{
+    if (Enabled()) ++t_depth;
+}
+
+void End()
+{
+    if (!Enabled() || t_depth <= 0) return;
+    if (--t_depth > 0) return;
+    std::lock_guard<std::mutex> lk(g_mu);
+    FlushThreadLocked(std::this_thread::get_id());
+}
+
+bool Defer(Sm120StreamContext *st, Sm120PreemptMode mode)
+{
+    if (t_depth <= 0 || st == nullptr) return false;
+    std::lock_guard<std::mutex> lk(g_mu);
+    for (auto &p : g_pending) {
+        if (p.st == st) {   // suspended twice in one batch: keep the latest mode
+            p.mode = mode;
+            return true;
+        }
+    }
+    g_pending.push_back({st, mode, std::this_thread::get_id()});
+    return true;
+}
+
+void FlushIfPending(Sm120StreamContext *st)
+{
+    if (t_depth <= 0) return;
+    std::lock_guard<std::mutex> lk(g_mu);
+    bool found = false;
+    for (const auto &p : g_pending) found = found || (p.st == st && p.tid == std::this_thread::get_id());
+    if (found) FlushThreadLocked(std::this_thread::get_id());
+}
+
+void Forget(Sm120StreamContext *st)
+{
+    std::lock_guard<std::mutex> lk(g_mu);
+    for (auto it = g_pending.begin(); it != g_pending.end();) {
+        it = (it->st == st) ? g_pending.erase(it) : it + 1;
+    }
+}
+
+// The scheduler executor brackets multi-queue suspensions with preempt::SuspendBatch (no-ops unless
+// XSCHED_SM120_BATCH_PREEMPT=1).
+static const bool g_hooks_registered = [] {
+    xsched::preempt::SuspendBatch::Register(&Begin, &End);
+    return true;
+}();
+} // namespace batch
 
 uint64_t Sm120StreamContext::PrepareRestore(Sm120PreemptMode mode)
 {
@@ -2655,12 +3436,9 @@ uint64_t Sm120StreamContext::PrepareRestore(Sm120PreemptMode mode)
     ctrl_host_->restored_slots = 0u;
     ctrl_host_->is_restore_wave = 1u;
     ctrl_host_->cmd = restore_cmd;
-    Driver::MemcpyHtoDAsync_v2(ctrl_dev_ + offsetof(Sm120ControlHeader, restored_slots),
-                               &ctrl_host_->restored_slots, sizeof(uint32_t), ctrl_op_stream_);
-    Driver::MemcpyHtoDAsync_v2(ctrl_dev_ + offsetof(Sm120ControlHeader, is_restore_wave),
-                               &ctrl_host_->is_restore_wave, sizeof(uint32_t), ctrl_op_stream_);
-    Driver::MemcpyHtoDAsync_v2(ctrl_dev_ + offsetof(Sm120ControlHeader, cmd),
-                               &ctrl_host_->cmd, sizeof(uint32_t), ctrl_op_stream_);
+    CtrlWriteAsync(ctrl_dev_ + offsetof(Sm120ControlHeader, restored_slots), &ctrl_host_->restored_slots, sizeof(uint32_t));
+    CtrlWriteAsync(ctrl_dev_ + offsetof(Sm120ControlHeader, is_restore_wave), &ctrl_host_->is_restore_wave, sizeof(uint32_t));
+    CtrlWriteAsync(ctrl_dev_ + offsetof(Sm120ControlHeader, cmd), &ctrl_host_->cmd, sizeof(uint32_t));
     WriteGateMirrorAsync(restore_cmd, 1u, ctrl_op_stream_);   // before the restore-wave relaunch
     if (mode == Sm120PreemptMode::kTrapFrame) restore_pending_.store(true, std::memory_order_release);
     SetStage(12);
@@ -2765,18 +3543,17 @@ void Sm120StreamContext::ResetControlSync()
         // Copy-engine only: mirror words 0..1 (the only mirror bytes ever written), header run state,
         // overflow_err, the CTA entries launched since the last reset, and max_ctas.
         CopyMirrorAsync(0u, 0u, true, ctrl_op_stream_);
-        Driver::MemcpyHtoDAsync_v2(ctrl_dev_, zero, 32, ctrl_op_stream_);
-        Driver::MemcpyHtoDAsync_v2(ctrl_dev_ + offsetof(Sm120ControlHeader, overflow_err), zero, 8, ctrl_op_stream_);
+        CtrlWriteAsync(ctrl_dev_, zero, 32);
+        CtrlWriteAsync(ctrl_dev_ + offsetof(Sm120ControlHeader, overflow_err), zero, 8);
         size_t left = static_cast<size_t>(std::min(dirty_ctas_, ctrl_cta_cap_)) * sizeof(Sm120CtaEntry);
         for (size_t off = 0; left > 0;) {
             const size_t n = std::min(left, kZeroPinnedBytes);
-            Driver::MemcpyHtoDAsync_v2(ctrl_dev_ + sizeof(Sm120ControlHeader) + off, zero, n, ctrl_op_stream_);
+            CtrlWriteAsync(ctrl_dev_ + sizeof(Sm120ControlHeader) + off, zero, n);
             off += n;
             left -= n;
         }
         ctrl_host_->max_ctas = ctrl_cta_cap_;
-        Driver::MemcpyHtoDAsync_v2(ctrl_dev_ + offsetof(Sm120ControlHeader, max_ctas), &ctrl_host_->max_ctas,
-                                   sizeof(uint32_t), ctrl_op_stream_);
+        CtrlWriteAsync(ctrl_dev_ + offsetof(Sm120ControlHeader, max_ctas), &ctrl_host_->max_ctas, sizeof(uint32_t));
     } else {
         Driver::MemsetD8Async(ctrl_dev_ - kGateMirrorBytes, 0, kGateMirrorBytes, ctrl_op_stream_);
         Driver::MemsetD8Async(ctrl_dev_, 0, 32, ctrl_op_stream_);
@@ -2921,18 +3698,127 @@ bool Sm120StreamContext::ReadCtaEntries(std::vector<Sm120CtaEntry> &out, uint32_
 
 /// Diagnostics: dump all SM120 Level-3 stream contexts of every context (see DumpStreams). Safe to
 /// call from a thread without a current CUDA context.
+extern "C" __attribute__((visibility("default"))) void XSm120EvictStats(uint64_t *rounds, uint64_t *evicted,
+                                                                         uint64_t *drained, uint64_t *mode1,
+                                                                         uint64_t *rounds_with_evictions)
+{
+    using namespace xsched::cuda::sm120;
+    if (rounds) *rounds = g_ev_rounds.load();
+    if (evicted) *evicted = g_ev_evicted.load();
+    if (drained) *drained = g_ev_drained.load();
+    if (mode1) *mode1 = g_ev_mode1.load();
+    if (rounds_with_evictions) *rounds_with_evictions = g_ev_nonzero.load();
+}
+
 extern "C" __attribute__((visibility("default"))) void XSm120DumpStreams()
 {
     xsched::cuda::sm120::Sm120TrapEngine::DumpAll("XSm120DumpStreams");
 }
 
 /// Number of recovery pulses fired so far (PreemptStream stall recovery).
+// D3: explicit suspension batch for tests (the scheduler executor uses preempt::SuspendBatch). Both
+// are no-ops unless XSCHED_SM120_BATCH_PREEMPT=1.
+extern "C" __attribute__((visibility("default"))) void XSm120SuspendBatchBegin()
+{
+    xsched::cuda::sm120::batch::Begin();
+}
+
+extern "C" __attribute__((visibility("default"))) void XSm120SuspendBatchEnd()
+{
+    xsched::cuda::sm120::batch::End();
+}
+
+extern "C" __attribute__((visibility("default"))) uint64_t XSm120FenceSettles()
+{
+    return xsched::cuda::sm120::g_fence_settles.load();
+}
+
+extern "C" __attribute__((visibility("default"))) uint64_t XSm120FenceResettles()
+{
+    return xsched::cuda::sm120::g_fence_resettles.load();
+}
+
+// N2: Level-3 device memory of this process: control blocks, live arenas, retired (not yet freed)
+// arenas, and the number of stream contexts.
+extern "C" __attribute__((visibility("default"))) void XSm120MemStats(uint64_t *ctrl, uint64_t *arena, uint64_t *retired,
+                                                                      uint64_t *streams)
+{
+    size_t c = 0, a = 0, r = 0, n = 0;
+    std::vector<std::shared_ptr<xsched::cuda::sm120::Sm120TrapEngine>> engines;
+    {
+        std::lock_guard<std::mutex> lock(xsched::cuda::sm120::EngineMapMutex());
+        for (auto &kv : xsched::cuda::sm120::EngineMap()) engines.push_back(kv.second);
+    }
+    for (auto &e : engines) e->AddMemUsage(&c, &a, &r, &n);
+    if (ctrl) *ctrl = c;
+    if (arena) *arena = a;
+    if (retired) *retired = r;
+    if (streams) *streams = n;
+}
+
+extern "C" __attribute__((visibility("default"))) void XSm120HeartbeatStats(uint64_t *gates, uint64_t *timeouts)
+{
+    if (gates) *gates = xsched::cuda::sm120::g_hb_gates.load();
+    if (timeouts) *timeouts = xsched::cuda::sm120::g_hb_timeouts.load();
+}
+
+extern "C" __attribute__((visibility("default"))) void XSm120BatchStats(uint64_t *ops, uint64_t *streams)
+{
+    if (ops) *ops = xsched::cuda::sm120::g_batch_ops.load();
+    if (streams) *streams = xsched::cuda::sm120::g_batch_streams.load();
+}
+
 extern "C" __attribute__((visibility("default"))) uint64_t XSm120RecoveryPulses()
 {
     return xsched::cuda::sm120::g_recovery_pulses.load();
 }
 
 /// Number of BAR0 pulses this process has fired (tests: pulses were not withheld).
+// Phase B6 (2026-12, mechanism decomposition of DEF-27; TEST ONLY): fire one BAR0 pulse for the
+// current context's engine WITHOUT writing any cmd. Every resident warp traps and returns through
+// the cmd == 0 no-op path; nothing is evicted. Same safety checks as a real pulse (engine pulse mutex,
+// host-wide pulse lock, DEF-40 tenant check). Returns 0 = fired, -1 no engine, -2 withheld (foreign
+// context present), -3 pulse failed.
+extern "C" __attribute__((visibility("default"))) int XSm120TestNoopPulse2(CUcontext ctx, int fenced);
+
+extern "C" __attribute__((visibility("default"))) int XSm120TestNoopPulse(CUcontext ctx)
+{
+    return XSm120TestNoopPulse2(ctx, 0);
+}
+
+extern "C" __attribute__((visibility("default"))) int XSm120TestNoopPulse2(CUcontext ctx, int fenced)
+{
+    using namespace xsched::cuda::sm120;
+    // The caller passes the context explicitly (the pulsing thread need not have it current).
+    if (ctx == nullptr && (xsched::cuda::Driver::CtxGetCurrent(&ctx) != CUDA_SUCCESS || ctx == nullptr)) return -1;
+    auto eng = Sm120TrapEngine::Instance(ctx);
+    if (!eng || !eng->IsReady()) return -1;
+    CUdevice dev = eng->Device();
+    std::lock_guard<std::mutex> pulse_lock(eng->PulseMutex());
+    HostPulseGuard host_lock;
+    host_lock.Lock(dev);
+    if (!TenantGuard::Instance().PulseAllowed(dev)) return -2;
+    const uint32_t hold = (fenced >= 2) ? eng->BeginPulseHold() : 0;   // 2 = hold + fence
+    if (fenced) eng->ResidencyFence();
+    const bool ok = eng->FireEvictPulse();
+    eng->EndPulseHold(hold);
+    return ok ? 0 : -3;
+}
+
+// A4: per-stage time of PreemptStream / PrepareRestore (process-wide). Fills up to n slots indexed by
+// stage number; returns the number of slots.
+extern "C" __attribute__((visibility("default"))) int XSm120StageStats(uint64_t *sum_ns, uint64_t *cnt,
+                                                                        uint64_t *max_ns, int n)
+{
+    const int k = std::min(n, xsched::cuda::sm120::kStageSlotsExport);
+    for (int i = 0; i < k; ++i) {
+        if (sum_ns) sum_ns[i] = xsched::cuda::sm120::g_stage_ns_export(i);
+        if (cnt) cnt[i] = xsched::cuda::sm120::g_stage_cnt_export(i);
+        if (max_ns) max_ns[i] = xsched::cuda::sm120::g_stage_max_export(i);
+    }
+    return k;
+}
+
 extern "C" __attribute__((visibility("default"))) uint64_t XSm120Pulses()
 {
     return xsched::cuda::sm120::g_pulses_fired.load();

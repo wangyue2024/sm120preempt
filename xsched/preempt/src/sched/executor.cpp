@@ -7,6 +7,7 @@
 #include "xsched/preempt/sched/agent.h"
 #include "xsched/preempt/sched/executor.h"
 #include "xsched/preempt/sched/ready_gate.h"
+#include "xsched/preempt/hal/suspend_batch.h"
 #include "xsched/preempt/xqueue/xqueue.h"
 
 using namespace xsched::sched;
@@ -71,10 +72,16 @@ void SchedExecutor::ExecuteSchedOperation(std::shared_ptr<const sched::SchedOper
         // It is possible that the XQueue has been destroyed because the operation is asynchronous.
         if (xq_shptr != nullptr) xq_shptr->Resume(kQueueResumeFlagNone);
     }
+    // D3 (SM120, 2026-12): a HAL may coalesce the interrupts of the queues suspended here (one trap
+    // pulse for all Level-3 queues of a context). Not with a synchronizing suspension, where every
+    // queue must be idle before the next one is suspended.
+    const bool batch = suspended_cnt > 1 && !(suspend_flags & kQueueSuspendFlagSyncHwQueue);
+    if (batch) SuspendBatch::Begin();
     for (size_t i = 0; i < suspended_cnt; ++i) {
         std::shared_ptr<XQueue> xq_shptr = XQueueManager::Get(handles[running_cnt + i]);
         if (xq_shptr != nullptr) xq_shptr->Suspend(suspend_flags);
     }
+    if (batch) SuspendBatch::End();
     // DEF-27: the scheduler has processed op->ReadyAck() Ready events of this process; gated
     // launches waiting for them may proceed.
     ReadyGate::Ack(op->ReadyAck());

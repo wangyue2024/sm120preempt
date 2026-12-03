@@ -2,6 +2,37 @@
 
 All notable changes to the Blackwell (`sm_120`) Level-3 transparent preemption and scheduling system are documented in this file.
 
+## [Unreleased] - 2026-12-03 — Follow-up R&D round: cross-context safety, multi-tenant Level-3, MPS, A3 observability
+
+Docs: `doc/SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.md` (main reference: mechanisms, collected knowledge, tools, environment variables, results), `rd_followup_20261202/` (plan status, knowledge K-01..K-112, journal, stage reports A/B/C/D/F/A3, summary), plan `SM120_后续研发方向与详细规划_ZH.md`; updates in the capability assessment, defect ledger §10.15, principles doc (§2.2/§9.4/§9.9 notes, §11.1b), technical manual chapter 11, architecture §6, root report.
+
+### Fixed
+- **DEF-27 (suspend-path Xid 109)**: the failure depended on the pulse timing - the cmd write was a small linear host-to-device copy that only executes while the context is resident on GR, and the pulse followed ~200 us later (`sleep_for` timer slack). Control writes now use 2-row 2D copies, which always run on a copy engine (`CtrlWriteAsync`, `XSCHED_SM120_CE_2ROW`), and the short waits spin (`WaitAtLeastUs`, `XSCHED_SM120_PRECISE_WAIT`); either one removes the trigger. ~580k pulses on both GPUs without a failure. Host waiting per suspend/resume cycle with a busy peer 8.3 -> 1.2 ms.
+- **K-77 (silent LP corruption next to another busy context, new)**: a pulse fired ~4 us after the context was switched back in corrupted cutlass_80 WMMA bf16 GEMMs (vLLM decode shapes; 2-8% of vLLM LP batches in `fence` mode). Heartbeat gate: the pulse-hold kernel writes a heartbeat while the context runs; after a fence that had to wait, the pulse is fired only after >= 50 us of continuous heartbeat (`XSCHED_SM120_HEARTBEAT_GATE`, `_HEARTBEAT_TIMEOUT_US`, fallback delay + fence re-check `XSCHED_SM120_FENCE_SETTLE_US/_SETTLE_MIN_US/_FENCE_RECHECK`). Desktop with sustained GL load: ~37 min, ~400k pulses, 0 Xid.
+- **MPS kill propagation (new)**: SIGKILL of a Level-3 MPS client took down other clients of the server in ~12% of rounds (Xid 31). Cause: the pulse-hold kernel kept spinning on the dead process's host-mapped memory inside the shared MPS context. MPS clients now skip the hold kernel by default (`TenantGuard::SelfMps()`); the hold bound is `%globaltimer`-based (`XSCHED_SM120_HOLD_MAX_US`). 40/40 rounds clean.
+- **`fence` vs. native MPS clients (new)**: a non-XSched client of our own MPS server shares our hardware context, so it always counts as foreign and MPS clients keep the per-pulse sync check (Xid 109 on the MPS server otherwise).
+- **vLLM KV budget**: Level-3 memory (arena + control blocks, ~0.3-0.6 GiB) shrank vLLM's KV cache and changed batching (a near-tie prompt flipped deterministically). Lazy arena: VMM-reserved address, physical memory committed when a suspension is armed (`XSCHED_SM120_ARENA_LAZY`, `_ARENA_RESERVE_GB`).
+
+### Added
+- Residency fence (`ResidencyFence`, `XSCHED_SM120_RESIDENCY_FENCE`) and pulse-hold kernel (`sm120_hold`, `XSCHED_SM120_PULSE_HOLD`).
+- Batched preemption (`Sm120StreamContext::PreemptBatch`, `sm120::batch`, `xsched::preempt::SuspendBatch` hooks in the executor; `XSCHED_SM120_BATCH_PREEMPT`): 4-queue group suspend P50 378 -> 216 us.
+- Compute-preemption mode control (`sm120_ctxsw_mode.{h,cpp}`, `XSm120Get/SetComputePreemptMode`, `XSCHED_SM120_LV3_CTXSW_MODE`); kernel-name deny-list to Level-1 (`XSCHED_SM120_LV1_KERNELS`).
+- Diagnostics: `XSCHED_SM120_PULSE_LOG` (host time + GPU PTIMER read through BAR0, `FireBar0PulseTimed`), `XSCHED_SM120_EVICT_STATS` (+ per-round records), cave-VA log line, `XSm120StageStats`, `XSm120FenceSettles/Resettles`, `XSm120HeartbeatStats`, `XSm120MemStats`, `XSm120BatchStats`, `XSm120EvictStats`; test knobs `XSCHED_SM120_TEST_NO_INTERRUPT`, `_TEST_NO_PULSE`.
+- A3 tools: `probes/fecs_reader_rd.c` (non-injecting FECS context-switch reader over raw RM ioctls), `probes/gtcal_rd.cu` (PTIMER vs CLOCK_REALTIME), `a3_pulse_residency_rd.py`; `probes/rm_ctx_probe.cu`, `ctxsw_timeline.py`, `ctxsw_failure_timeline.py`.
+- Tests: `test_mps_fault_rd.py`, `mps_cave_probe_rd.py`, `test_rf_threshold_rd.py` + `kernels/rfprobe.cu`; new options in `test_ctxsw_race_p35.py`, `test_foreign_ctx_p35.py` (aggressor self-check, `--agg-linear/--agg-shapes/--no-victim`, suspend latency, eviction stats), `test_multiqueue_lv3_p35.py` (`--preempt group|sched`, `--level`), `bench_vllm_mp_p35.py` (`--lp-kv-blocks`, `--foreign-busy`, `--mps`, `--hp-level`).
+
+### Changed (defaults)
+- `XSCHED_SM120_FOREIGN_CTX` unset = `fence` (was `block`): foreign compute processes no longer withhold pulses; graphics processes and non-XSched clients of our MPS server still do. `XSCHED_SM120_FOREIGN_SYNC_CHECK` unset = cached state in `fence` mode (synchronous for MPS clients).
+- `XSCHED_SM120_BATCH_PREEMPT=1`, `XSCHED_SM120_ARENA_LAZY=1`.
+
+### Findings
+- With a foreign context time-slicing, suspensions mostly complete by Entry-Guardian drain; Mode 5 evicts only when the suspension begins while the context is resident (5080: 79% of rounds alone, ~15% with a victim; independent of the gate length 50-250 us). The long synchronous-suspend tail is the OBS-23 starvation guard.
+- DEF-34 not reproduced with the current or the 11-27 build.
+- FECS `context_id` is per channel; PTIMER (%globaltimer, FECS, BAR0 `0x9400/0x9410`) vs CLOCK_REALTIME can jump by ms on the RTX 5080.
+
+### Validation
+- RTX 5080 quick regression 141/141 with the final defaults, 0 Xid; vLLM 3B / 7B-AWQ two-process end to end bitwise (HP TTFT ~3.0 ms vs Level-1 6.9-8.0 ms), also with auto KV, under MPS, with a busy foreign process and with two Level-3 processes.
+
 ## [Unreleased] - 2026-11-27 — Documentation: development journal, capability assessment, errata
 
 - `doc/SM120_V2_PHASE3_5_DEV_JOURNAL_ZH.md`: complete development record of Phase 3.5 rounds 2-3 (timeline; every issue with symptoms, investigation steps including wrong turns, root cause, fix location, validation data and residuals; tools; environment and operations incidents; lessons).

@@ -2,6 +2,7 @@
 
 > 适用代码：分支 `phase3-def20-production-testing`（`7d1da87` 及之后）。
 > 本文把系统中每一个机制讲到“为什么这样设计、具体怎么实现、有哪些参数、实测代价是多少”。v2.2.1 中未改变的底层细节（代码洞定位、79 条手写指令逐条编码、各 Cave 的逐条指令流）以 [`SM120_V2_COMPLETE_TECHNICAL_MANUAL_ZH.md`](SM120_V2_COMPLETE_TECHNICAL_MANUAL_ZH.md) 为准，本文给出它们的原理摘要并指明出处；Phase 3 中修正或新增的部分在本文完整展开。
+> **2026-12-03 更新**：后续研发轮（`rd_followup_20261202/`）新增 / 改变的机制——拷贝引擎控制写入、精确等待、驻留栅栏、保持内核与心跳门控、`fence` 默认与 MPS 例外、延迟提交 arena、批量抢占、计算抢占模式控制、内核名单路由、A3 诊断——的原理与实现见 [`SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.md`](SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.md)；本文 §11 的环境变量表已同步。
 > 配套文档：开发与探索过程见 [`SM120_V2_PHASE3_EXPLORATION_REVIEW_ZH.md`](archive/SM120_V2_PHASE3_EXPLORATION_REVIEW_ZH.md))；缺陷台账见 [`SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md`](SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md)。
 
 ---
@@ -95,6 +96,8 @@ XQueueSuspend(flags)                         XQueueResume(flags)
 ```
 
 Level-1 的恢复只是唤醒发射线程；Level-3 的 `Reactivate()` 要重新发射被中断的内核并准备恢复波次（§3.5），这一步需要 CUDA 上下文（DEF-26，§9.3）。
+
+> **2026-12 更新**：`Interrupt()` 内的 `PreemptStream` 现为“武装（延迟 arena 提交、租户检查、读控制头、拷贝引擎写 cmd）→ 保持内核 → 驻留栅栏（+ 心跳门控）→ 脉冲 → 确认排空”；调度器一次挂起多个队列时，同一 context 的 Level-3 队列只发一个脉冲（批量抢占）。阶段与锁序见 [`SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.md`](SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.md) §3.1、§3.9。
 
 ### 2.3 Phase 3.3 的发射路径优化（PERF-1）
 
@@ -203,7 +206,7 @@ Mode 1（`XSCHED_SM120_FORCE_MODE1=1` 或命令带“幂等”属性）不保存
 - **DEF-38 脉冲门控**：引擎级互斥 `Sm120TrapEngine::PulseMutex()`，`PreemptStream()`（整段，含等待本流排空与恢复脉冲）与 `PrepareRestore()` 都持有它，同一上下文内不会有两个 Trap 操作交错；发脉冲前 `WaitOtherRestoresLocked()` 等待其他流的 Mode 5 恢复完成（`RestoreQuiescent()`：只读 `PrepareRestore` 之后尚未确认完成的流，上限 2 s）。**跨进程**：持有引擎互斥的线程再取一把主机级锁（`/dev/shm/xsched-sm120/<PCI>.pulse` 上的 `flock`，等待上限 `XSCHED_SM120_HOST_PULSE_GATE_MS` = 500 ms，超时告警后继续，避免卡住的对端拖住本进程），两个各自运行 Level-3 的进程也不会交错。只串行化、不等待恢复的对照模式（`XSCHED_SM120_CTX_PULSE_GATE=2`）同样消除了卡死，说明串行化是关键；跨进程只做串行化（两个**同时运行** Level-3 的进程之间还有上下文切换问题，见 §9.9 DEF-41，默认不在这种情况下发脉冲）。锁顺序：引擎互斥 → 主机锁 → 流注册表 → 流上下文互斥。代价：多个队列（进程）的挂起串行。门控开启后 4 队列 6/6、两进程 2/2 结果一致（第三轮改正后的检查：12 个非退化检查点；此前测试的负载会衰减为全零，见台账 T-30）。
 - **DEF-39 控制流只用拷贝引擎**：门控镜像用固定内存的 2D 主机→设备拷贝写入（宽 4 字节只写 cmd，或宽 8 字节写 {cmd, is_restore_wave}；行距 128 B），`ResetControlSync` 用主机→设备拷贝清零且只清自上次复位以来发射过的 CTA 范围，未发生脉冲 / 恢复时跳过。这样即使有 CTA 卡在 SM 上，脉冲与恢复脉冲仍能发出，残余的竞争（包括两个各自运行 Level-3 的**进程**之间，门控覆盖不到）可以自愈——但实测不能：门控关闭时 DEF-39 下恢复脉冲已能发出（日志 `stream still busy after 8 recovery pulses`），卡住的那个 CTA 仍不结束（看门狗：其余队列空闲，一个队列 83 个 CTA 已保存、54 个已排空，正好少一个 SM 上的 CTA；GPU 利用率 100%、功耗 48 W，即在等待而非计算）。所以竞争必须被预防，不能靠事后的脉冲修复。
 
-### 3.6 控制平面：数据布局### 3.6 控制平面：数据布局
+### 3.6 控制平面：数据布局
 
 控制头（`Sm120ControlHeader`，`0x50` 字节，设备内存，主机通过拷贝流写入）：
 
@@ -453,6 +456,8 @@ HP 客户端                         xserver                                   L
 
 **效果**：5060 上门控 Lv3 运行 0 次 Xid 109（无门控 4/4 次运行出现）；5080 TPOT P99 3.1–3.5× → 1.10–1.29×（10 次）；HP 门控等待均值 160–580 µs（即 LP 驱逐时间），0 次超时。对 Level-1 无可测影响（8×8 交替 A/B）。`XSCHED_GLB_READY_GATE_TRACE=1` 在进程退出时打印门控统计。
 
+> **2026-12 更新（DEF-27）**：分解实验表明挂起路径的 Xid 109 取决于发脉冲的时刻（cmd 写入等本 context 驻留后才落地 + 写入后约 200 µs 才发脉冲），与抢占模式、处理程序内容无关；拷贝引擎控制写入或精确等待任一项即可消除，两卡默认配置累计约 58 万次脉冲 0 失败。另发现“脉冲紧跟本 context 切回”会静默损坏 cutlass_80 WMMA GEMM（K-77），由心跳门控修复。就绪门控仍作为默认保持开启。详见 [`SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.md`](SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.md) §2.4、§2.5、§3.6。
+
 ### 9.5 DEF-28：`xserver` 的 IPC 清理
 
 `xserver` 原先只在 SIGINT / SIGQUIT 时删除消息队列；被 SIGTERM 结束时队列残留。root 运行留下的键 `0x1` 队列，普通用户启动的 `xserver` 无法删除（权限），客户端继续向这个无人接收的队列发事件，队列满后发送阻塞在发射路径里，进程挂起。修复：`xserver` 处理 SIGTERM；测试脚本用 SIGINT 结束服务，并且**只要键 `0x1` 的队列属于其他用户就拒绝启动**（包括 root——root 启动的服务端会删除另一用户正在使用的服务端队列，T-24）。
@@ -495,7 +500,9 @@ BAR0 脉冲在**发出时驻留在 GPU 上的上下文**中生效。没有 MPS �
 
 残留：同一进程中没有 XQueue 的其他上下文不受保护；不经 `xserver`、也不用 MPS 的两个 Level-3 进程只能靠 '0'/'1' 字节，检查与脉冲之间对端恰好恢复的窗口仍在（微秒级）。
 
-## 10. 调度策略与理论上限## 10. 调度策略与理论上限
+> **2026-12 更新（DEF-40）**：驻留栅栏 + 心跳门控使脉冲只落在本 context（A3 硬件时间线：两卡 100% 落在自己的 context 上），外来**计算**进程默认不再阻止 Level-3（`XSCHED_SM120_FOREIGN_CTX` 默认 `fence`）；外来图形进程与同一 MPS 服务器的非 XSched 客户端仍阻止脉冲。详见 [`SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.md`](SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.md) §3.7。
+
+## 10. 调度策略与理论上限
 
 ### 10.1 单进程策略（`bench_real_serving_p3.py --policy`）
 
@@ -542,12 +549,12 @@ BAR0 脉冲在**发出时驻留在 GPU 上的上下文**中生效。没有 MPS �
 | `XSCHED_SM120_L3_BACKEND` / `_L3_MODE` | `trap` | Level-3 后端：`trap`（本文所述 Trap 引擎）、`resumable` / `tsg`（Context CILP，上下文级）、`GDB`（调试器中断实验后端） |
 | `XSCHED_SM120_RF_FULL` | — | DEF-34：寄存器文件会被分配满的内核（Trap 不被接受）；`lv1` = 路由到 Level-1，默认只统计（`rf_full`）并记一行日志 |
 | `XSCHED_SM120_CTX_PULSE_GATE` | 1 | DEF-38：同一上下文内各 Level-3 队列的脉冲与恢复准备串行化，且在其他队列的 Mode 5 恢复波次完成前不发脉冲；0 = 关闭（诊断用） |
-| `XSCHED_SM120_FOREIGN_CTX` | `block` | DEF-40：GPU 上有不属于 XSched 租户的上下文（其他用户的作业、桌面）时不发脉冲（挂起退化为 Level-1）；`allow` = 放行 |
+| `XSCHED_SM120_FOREIGN_CTX` | 未设置 = `fence`（2026-12-03 起；原 `block`） | DEF-40：`fence` = 外来**计算**进程存在时依靠驻留栅栏 + 心跳门控继续发脉冲，外来图形进程与同一 MPS 服务器的非 XSched 客户端仍扣住脉冲；`block` = 有任何外来上下文就不发脉冲（挂起退化为 Level-1）；`allow` = 放行（含图形进程） |
 | `XSCHED_SM120_FOREIGN_POLL_MS` | 100 | DEF-40：NVML 进程列表轮询间隔 |
-| `XSCHED_SM120_FOREIGN_SYNC_CHECK` | 1 | DEF-40：发脉冲前同步查询 GPU 进程列表；0 = 只用轮询状态 |
+| `XSCHED_SM120_FOREIGN_SYNC_CHECK` | 未设置：`fence` 下 0（MPS 客户端仍为 1），其他模式 1 | DEF-40：发脉冲前同步查询 GPU 进程列表；0 = 只用轮询状态；显式设置时以其为准 |
 | `XSCHED_SM120_STARVATION_LIMIT` | 8 | OBS-23：同一内核连续这么多次挂起时仍在执行，则下一次挂起在 Level-1 边界等它完成（0 = 关闭） |
 | `XSCHED_SM120_RECOVERY_STALL_US` / `XSCHED_SM120_TEST_EXTRA_PULSES` | 15000 / — | 测试用：恢复脉冲的停滞阈值；`k,us` 在驱逐 / 排空进行中额外发 k 个脉冲 |
-| `XSCHED_SM120_LV3_PEERS` | `block` | DEF-41：GPU 上有另一个运行 Level-2/3 内核的进程时不发脉冲；`allow` = 放行（两个 Level-3 进程同时运行时会出现 Xid 109） |
+| `XSCHED_SM120_LV3_PEERS` | `block` | DEF-41：GPU 上有另一个运行 Level-2/3 内核的进程时不发脉冲；`allow` = 放行（11-27 时两个 Level-3 进程同时运行会出现 Xid 109；2026-12 修复挂起路径后，两个 vLLM Level-3 进程 `allow` 0 / 1,787 批、0 Xid，K-101 / K-104） |
 | `XSCHED_SM120_TENANT_HANDLER` | 1 | DEF-40：任何级别的 XQueue 都为其上下文安装 Trap 处理程序并登记为租户 |
 | `XSCHED_SM120_CE_CONTROL` | 1 | DEF-39：门控镜像与控制块复位只用拷贝引擎（主机→设备拷贝）；0 = 旧的 memset 路径 |
 | `XSCHED_SM120_HOST_PULSE_GATE` / `_MS` | 1 / 500 | DEF-38 跨进程：同一 GPU 上所有 XSched 进程的 Trap 操作经主机级 `flock` 串行；等待上限（ms） |
@@ -555,6 +562,25 @@ BAR0 脉冲在**发出时驻留在 GPU 上的上下文**中生效。没有 MPS �
 | `XSCHED_SM120_SIMULATE_UNSUPPORTED_DRIVER` | 0 | 测试用：模拟不认识的驱动布局，Level-3 退化为 Level-1 边界（第一梯队 4） |
 | `XSCHED_SM120_TRACE_LAUNCH` | 0 | 打印每次发射、每次恢复的诊断信息 |
 | `XSCHED_SM120_DUMP_DIR` | — | 插桩二进制转储目录（调试） |
+
+### 11.1b 2026-12 后续研发轮新增（详见 [`SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.md`](SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.md) §6）
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `XSCHED_SM120_CE_2ROW` | 1 | 小控制写入用 2 行 2D 拷贝走拷贝引擎（不等本 context 驻留）；0 = 线性拷贝 |
+| `XSCHED_SM120_PRECISE_WAIT` | 1 | 挂起路径的短等待用自旋让步代替 `sleep_for`（去掉约 50 µs 定时器松弛） |
+| `XSCHED_SM120_RESIDENCY_FENCE` | 1 | 每次脉冲前做 4 B 线性拷贝并同步，确认本 context 正在 GR 上 |
+| `XSCHED_SM120_PULSE_HOLD` | 未设置 = 开（MPS 客户端默认关，K-110） | 脉冲前后用 1-CTA 保持内核防止本 context 空闲让出，并提供心跳 |
+| `XSCHED_SM120_HOLD_MAX_US` | 20000 | 保持内核自旋上限（`%globaltimer` 计时） |
+| `XSCHED_SM120_HEARTBEAT_GATE` / `_HEARTBEAT_TIMEOUT_US` | 1 / 3000 | 栅栏等待过时，等心跳连续 ≥ `FENCE_SETTLE_US` 后在心跳新鲜时发脉冲（K-82） |
+| `XSCHED_SM120_FENCE_SETTLE_US` / `_SETTLE_MIN_US` / `_FENCE_RECHECK` | 50 / 20 / 1 | 心跳连续驻留要求；“刚被切回”的判定阈值；心跳超时时的回退（延迟后复查一次栅栏） |
+| `XSCHED_SM120_ARENA_LAZY` / `_ARENA_RESERVE_GB` | 1 / 32 | 延迟提交 arena：只预留地址，武装挂起时才提交物理内存 |
+| `XSCHED_SM120_BATCH_PREEMPT` | 1 | 批量抢占：调度器一次挂起同一 context 的多个 Level-3 队列时只发一个脉冲 |
+| `XSCHED_SM120_LV3_CTXSW_MODE` | 未设置（不改） | `cta` / `wfi` / `cilp`：Level-3 队列创建时设置本 context 的计算抢占模式 |
+| `XSCHED_SM120_LV1_KERNELS` | 空 | 逗号分隔的内核名子串，命中者走 Level-1 边界（路由统计 `lv1_name`） |
+| `XSCHED_SM120_TEST_NO_INTERRUPT` / `_TEST_NO_PULSE` | 0 | 测试：插桩但挂起从不抢占 / 写 cmd 但不发脉冲 |
+| `XSCHED_SM120_PULSE_LOG` | 未设置 | 诊断：记录每次脉冲的主机时间与 BAR0 PTIMER，退出时写 `<前缀>.<pid>` |
+| `XSCHED_SM120_EVICT_STATS` | 0 | 诊断：累计 Mode 5 驱逐 / 排空 / Mode 1 退出的 CTA 数（`XSm120EvictStats`） |
 
 ### 11.2 BAR0 与代理
 

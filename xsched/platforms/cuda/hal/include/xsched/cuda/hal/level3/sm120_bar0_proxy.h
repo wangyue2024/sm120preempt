@@ -29,6 +29,23 @@ inline void FireBar0Pulse(volatile uint32_t *trap_reg, volatile uint32_t *ptimer
     *trap_reg = kBar0PulseOff;
 }
 
+inline constexpr uint32_t kBar0PtimerHiOff = 0x00009410u; // NV_PTIMER_TIME_1
+
+/// Same pulse, returning the GPU PTIMER (ns; the clock of %globaltimer and of the FECS ctxsw trace) read
+/// between the two writes (A3 diagnostics, rd_followup K-108: lines pulses up with the FECS trace without
+/// any host-clock calibration). Two extra non-posted reads of TIME_1.
+inline uint64_t FireBar0PulseTimed(volatile uint32_t *trap_reg, volatile uint32_t *ptimer_lo,
+                                   volatile uint32_t *ptimer_hi)
+{
+    const uint32_t h1 = *ptimer_hi;
+    *trap_reg = kBar0PulseOn;
+    const uint32_t lo = *ptimer_lo;
+    *trap_reg = kBar0PulseOff;
+    const uint32_t h2 = *ptimer_hi;
+    const uint32_t hi = (h1 == h2) ? h1 : (lo < 0x80000000u ? h2 : h1);
+    return (static_cast<uint64_t>(hi) << 32) | lo;
+}
+
 namespace bar0proxy
 {
 

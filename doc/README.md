@@ -19,9 +19,17 @@
 | **控制面、显存与保存 / 恢复** | 同上 第 6 章 | GDDR7 控制面、`Sm120ControlHeader` / `Sm120CtaEntry` / `u_arena` 逐字节 ABI、端到端 Evict → 并发 → 0 脉冲 Restore 时序 |
 | **自适应路由、Shim/HAL、Context CILP** | 同上 第 7 章 | 内核 / 模式自动路由、生产级并发加固、独立硬件 CILP 后端 |
 | **XQueue 运行时、调度与透明部署** | [`SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md`](SM120_V2_PHASE3_PRINCIPLES_AND_IMPLEMENTATION_ZH.md) | XQueue、挂起 / 恢复序列、显存回收、透传发射、CUDA Graph 展平、跨流事件、跨进程调度与就绪门控、环境变量全参考、构建 / 回归操作 |
+| **2026-12 后续研发：新机制原理与知识体系** | [`SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.md`](SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.md)（Word 版：[`.docx`](SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.docx)，由 Markdown 生成，以 Markdown 为准） | 本轮主参考：DEF-27 触发条件、驻留栅栏 / 保持内核 / 心跳门控、K-77（脉冲紧跟切回）、`fence` 默认与 MPS 例外、延迟提交 arena、批量抢占、多租户下“排空式”抢占、A3 非注入 FECS 读取器与时钟、MPS 故障域、环境变量与验证结果 |
 | **能力、缺陷与适用边界（评估）** | [`SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md`](SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md) | 与论文对照、DEF-27 / 40 / 41 跨上下文冲突、DEF-34、退化为 Level-1 的内核类别、缺陷归属、部署约束、场景对照 |
 | **缺陷台账（证据）** | [`SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md`](SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md) | 每个 DEF / OBS / T 项的现象、根因、证据、修复、样本量；测试方法问题；调查时间线 |
 | **跨卡 / 跨驱动可移植性** | [`SM120_V2_RTX5060_VS_RTX5080_DIFF_ZH.md`](SM120_V2_RTX5060_VS_RTX5080_DIFF_ZH.md) | 5060 vs 5080 的规格、驱动偏移、延迟与行为差异，跨卡移植清单 |
+
+## 一b、2026-12 后续研发轮记录
+
+- 规划：[`../SM120_后续研发方向与详细规划_ZH.md`](../SM120_后续研发方向与详细规划_ZH.md)。
+- 执行记录：[`../rd_followup_20261202/`](../rd_followup_20261202/)（`README.md` 为索引）：阶段状态表、按时间的知识清单 `KNOWLEDGE.md`（K-01 – K-112，含撤销与更正）、工作日志 `JOURNAL.md`、阶段报告 A / B / C / D / F / A3、本轮总结 `S_本轮总结与部署建议.md`。原始日志只保存在开发机（不入库），关键数字已转录到这些文档与上面的主参考。
+- Word 版：根目录 README 中的 `Blackwell_SM120_Level3_Preemption_Technical_Manual_v2.2.1_ZH.docx` 是技术手册 v2.2.1（第 1–10 章）的排版快照，未包含第 11 章；本轮内容的 Word 版为 [`SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.docx`](SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.docx)。
+- 本轮对既有文档的同步：能力评估 §2.4 后的“2026-12-03 更新”、缺陷台账 §10.15、原理与实现 §2.2 / §9.4 / §9.9 的更新注与 §11.1b 环境变量表、技术手册第 11 章、架构文档第 6 节。
 
 ## 二、原始证据
 

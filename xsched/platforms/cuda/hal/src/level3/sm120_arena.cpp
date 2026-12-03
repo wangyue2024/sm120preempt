@@ -556,11 +556,17 @@ bool Sm120Arena::MapBar0DirectLocked()
     return false;
 }
 
-bool Sm120Arena::FireEvictPulse()
+bool Sm120Arena::FireEvictPulse(uint64_t *ptimer)
 {
+    if (ptimer != nullptr) *ptimer = 0;
     if (!EnsureBar0Mapped()) return false;
     if (bar0_ != nullptr) {
-        FireBar0Pulse(&bar0_[kBar0TrapRegOff >> 2], &bar0_[kBar0PtimerLoOff >> 2]);
+        if (ptimer != nullptr) {
+            *ptimer = FireBar0PulseTimed(&bar0_[kBar0TrapRegOff >> 2], &bar0_[kBar0PtimerLoOff >> 2],
+                                         &bar0_[kBar0PtimerHiOff >> 2]);
+        } else {
+            FireBar0Pulse(&bar0_[kBar0TrapRegOff >> 2], &bar0_[kBar0PtimerLoOff >> 2]);
+        }
         return true;
     }
     std::lock_guard<std::mutex> plock(proxy_mu_);

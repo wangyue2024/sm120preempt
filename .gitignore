@@ -31,3 +31,13 @@ venv*/
 *.tmp
 /tmp/
 sm120_sass_check.bin
+
+# Auxiliary / local-only material (2026-12-03): driver source trees, personal notes and drafts,
+# raw evidence of the follow-up R&D round (sanitized logs, CSV/gz data; key numbers are in the docs)
+open-gpu-kernel-modules-*/
+advisor_report_materials/
+Blackwell SM120 preempt and restore.md
+reviewer.md
+SM120_汇报_简版_ZH.md
+rd_followup_*/evidence/
+*.csv.gz

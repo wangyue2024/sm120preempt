@@ -1,7 +1,7 @@
 # NVIDIA Blackwell (`sm_120`) 用户态透明非幂等 GPU 硬件抢占与调度系统完全技术手册
 
 **文档版本**：`v2.2.1-sm120`（双卡 RTX 5080 `GB203` + RTX 5060 `GB206` 生产级全线闭环权威版）  
-**更新日期**：2026-11-24  
+**更新日期**：2026-11-24（第 11 章 2026-12-03 增补）  
 **声明**：基于 XSched（OSDI'25）框架扩展，仅用于学术用途，不用于商用  
 **代码基线**：GitHub `wangyue2024/sm120preempt`（`main` / Tag `v2.2.1-sm120`）  
 **验证硬件**：
@@ -22,6 +22,7 @@
 8. **第 8 章：研发历程中的 15 项关键 Blackwell 微架构发现与根因复盘**
 9. **第 9 章：RTX 5080 与 RTX 5060 双卡全方位实测结果与 `v2.0 → v2.2.1` 演进对比**
 10. **第 10 章：能力边界、已知局限与 Phase 3 演进与论文路线图**
+11. **第 11 章：2026-12 后续研发轮新增机制（摘要与索引）**
 
 ---
 
@@ -694,3 +695,35 @@ Host (调度器 / HP 线程)                    GPU (LP Stream / SM120 硬件)  
 1. **系统去特权化与图内抢占**：落地特权 `xserver` BAR0 代理（`DEF-10`）与 CUDA Graph 节点预插桩原型（`DEF-09`）；
 2. **真实大模型服务引擎接入**：零源码修改接入 **vLLM / SGLang**（PagedAttention + Continuous Batching），实测长上下文 Prefill（`8K–32K` tokens）与低延迟 Decode（TTFT / TPOT P99）在单卡混部下的 SLO 收益；
 3. **顶会论文全景多基线对比**：在真实 Llama-8B LoRA/全量微调 + 在线推理混部下，系统对比 **Native CUDA Streams**、**NVIDIA MPS**、**CUDA Green Contexts**、**XSched Level-1**、**Mode 1（幂等）**、**本文 Mode 5（非幂等 VRAM 9-Cave Trap Frame）** 与 **Context CILP**，形成面向 SOSP / OSDI / ASPLOS / EuroSys 的完整论文评估体系。
+
+---
+
+## 第 11 章：2026-12 后续研发轮新增机制（摘要与索引）
+
+> 本章是摘要；原理、实现、参数与实测数据的完整说明见 [`SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.md`](SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.md)，实验过程见 [`../rd_followup_20261202/`](../rd_followup_20261202/)。本章不改变第 1–9 章所述的代码洞、Guardian、Mode 5 保存 / 恢复与控制面 ABI，只在主机侧挂起路径与多租户规则上增加机制。
+
+### 11.1 挂起路径的新顺序
+
+武装（延迟 arena 提交 → 租户检查 → 读控制头 → **拷贝引擎写 cmd**）→ **保持内核** → **驻留栅栏**（若刚被切回：**心跳门控**）→ BAR0 脉冲 → 释放保持内核 → 确认排空。同一调度操作挂起同一 context 的多个 Level-3 队列时全部武装后只发一个脉冲（**批量抢占**）。
+
+### 11.2 各机制一句话原理
+
+| 机制 | 一句话原理 | 默认 |
+|---|---|---|
+| 拷贝引擎控制写入（`CtrlWriteAsync`） | ≤ 16 KB 的线性主机→设备拷贝由 GR 执行、只在本 context 驻留时完成；2 行 2D 拷贝总走拷贝引擎（第 1 行落到控制分配尾部的暂存区） | 开 |
+| 精确等待（`WaitAtLeastUs`） | 自旋让步代替 `sleep_for`，去掉约 50 µs 定时器松弛；与上项任一即可消除 DEF-27 的触发时序 | 开 |
+| 驻留栅栏（`ResidencyFence`） | 脉冲前做一次 4 B 线性拷贝并同步：它完成即说明本 context 正在 GR 上，脉冲不会打到别的 context | 开 |
+| 保持内核（`sm120_hold`） | 1 CTA 轮询主机映射标志，使本 context 在脉冲前后不会空闲让出；0 号线程写心跳；按 `%globaltimer` 限时 | 开（MPS 客户端默认关） |
+| 心跳门控（`WaitResidentStreak`） | 栅栏等过 ≥ 20 µs（刚被切回）时，等心跳连续前进 ≥ 50 µs 再在心跳新鲜时发脉冲，避免“脉冲紧跟切回”损坏 cutlass WMMA GEMM（K-77） | 开 |
+| `fence` 默认（`TenantGuard`） | 外来计算进程不再阻止脉冲；图形进程与同一 MPS 服务器的非 XSched 客户端仍阻止 | 开 |
+| 延迟提交 arena | VMM 预留地址、武装挂起时才提交物理内存，使 vLLM 的 KV 预算不受影响 | 开 |
+| 批量抢占（`SuspendBatch` + `PreemptBatch`） | 同一 context 多个队列都已武装时，一个全卡脉冲即可同时驱逐 | 开 |
+| 计算抢占模式控制 | 经 libcuda 的 RM 句柄读写 CILP / CTA / WFI | 不改 |
+| A3 诊断 | 非注入 FECS 读取器 + 脉冲时经 BAR0 读 PTIMER，直接观察脉冲落点 | 关（工具） |
+
+### 11.3 对本手册既有表述的更正
+
+- §7.4 / 第 8 章中“与硬件 CILP 零冲突”“跨上下文旁观者零干扰”在持续脉冲下不成立（DEF-40 / 41，11-27 已勘误）；本轮的驻留栅栏 + 心跳门控把脉冲限制在本 context 内，A3 在两卡上测得 100% 的脉冲落在自己的 context 上。
+- DEF-34（寄存器文件满不接受 Trap）在当前构建与 11-27 旧构建上都不复现，视为未确认的现象。
+- 有外来 context 分时时，挂起主要靠 Entry Guardian 排空而非 Mode 5 驱逐（能否驱逐取决于挂起开始时本 context 是否驻留），多租户场景的挂起时延约为“等本 context 的下一个时间片”。
+

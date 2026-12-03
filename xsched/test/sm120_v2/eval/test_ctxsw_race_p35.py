@@ -56,6 +56,41 @@ def counter(name):
         return -1
 
 
+MODE_NAMES = {0: "WFI", 1: "CTA", 2: "CILP"}
+
+
+def ctxsw_mode(set_to=None):
+    """Compute preemption mode of the current context (phase B, 2026-12): optionally set it first."""
+    cu = ctypes.CDLL("libcuda.so.1")
+    ctx = ctypes.c_void_p()
+    assert cu.cuCtxGetCurrent(ctypes.byref(ctx)) == 0 and ctx.value
+    st = None
+    if set_to is not None:
+        st = int(hal_fn("XSm120SetComputePreemptMode", ctypes.c_uint, [ctypes.c_void_p, ctypes.c_int])(ctx, set_to))
+    m = int(hal_fn("XSm120GetComputePreemptMode", ctypes.c_int, [ctypes.c_void_p])(ctx))
+    return MODE_NAMES.get(m, str(m)) + ("" if st is None else f"(set st=0x{st:x})")
+
+
+STAGE_NAMES = {1: "wait-pulse-mutex", 2: "wait-other-restores", 3: "tenant-check", 31: "read-header",
+               32: "wait-prior-restore", 33: "queue-cmd-writes", 4: "sync-cmd-writes",
+               5: "wait-trap-inflight", 50: "residency-fence", 51: "pulse", 6: "wait-drain",
+               10: "restore:wait-locks", 11: "restore:prepare", 12: "restore:sync-writes", 20: "reset:sync"}
+
+
+def stage_stats():
+    """Per-stage time of PreemptStream / PrepareRestore (XSm120StageStats, phase A4); {} if unavailable."""
+    try:
+        f = hal_fn("XSm120StageStats", ctypes.c_int, [ctypes.POINTER(ctypes.c_uint64)] * 3 + [ctypes.c_int])
+    except Exception:
+        return {}
+    n = 64
+    sm, cn, mx = (ctypes.c_uint64 * n)(), (ctypes.c_uint64 * n)(), (ctypes.c_uint64 * n)()
+    k = f(sm, cn, mx, n)
+    return {STAGE_NAMES.get(i, str(i)): {"n": int(cn[i]), "mean_us": round(sm[i] / cn[i] / 1e3, 1),
+                                         "max_us": round(mx[i] / 1e3, 1)}
+            for i in range(k) if cn[i]}
+
+
 def set_timeslice(us):
     """Set the current context's TSG time slice; returns (before, after) in us."""
     cu = ctypes.CDLL("libcuda.so.1")
@@ -117,6 +152,8 @@ class Kernel:
 
 
 def role_lp(a):
+    if a.lp_force_mode1:   # B6: Mode 1 eviction (no state save, no CTA-level barrier in the handler)
+        os.environ["XSCHED_SM120_FORCE_MODE1"] = "1"
     import torch
     torch.cuda.set_device(0)
     s = torch.cuda.Stream()
@@ -128,8 +165,10 @@ def role_lp(a):
     xs = Bridge()
     hwq, xq = xs.create(s, 3)
     ts = set_timeslice(a.lp_timeslice_us)
+    want = {"default": None, "cta": 1, "wfi": 0, "cilp": 2}[a.lp_ctxsw_mode]
+    pm = ctxsw_mode(want)
     print(f"LP_READY mode={a.mode} iters={k.iters} kernel_ms={k.kernel_ms:.2f} blocks={k.blocks} "
-          f"threads={k.threads} timeslice={ts} det={det}", flush=True)
+          f"threads={k.threads} timeslice={ts} det={det} preempt={pm}", flush=True)
     stop, n_susp, lat = threading.Event(), [0], []
     # Phase record (survives a crash): 1 in XQueueSuspend, 2 suspended, 3 in XQueueResume, 4 running.
     import mmap
@@ -140,18 +179,40 @@ def role_lp(a):
         ph[0:16] = f"{code} {n_susp[0]:<12d}".encode()[:16].ljust(16)
         ph[16:40] = f"{time.time():.6f}".encode().ljust(24)
 
+    nvtx = torch.cuda.nvtx if a.nvtx else None
+    lp_ctx = ctypes.c_void_p()
+    assert ctypes.CDLL("libcuda.so.1").cuCtxGetCurrent(ctypes.byref(lp_ctx)) == 0 and lp_ctx.value
+    noop_fn = (hal_fn("XSm120TestNoopPulse2", ctypes.c_int, [ctypes.c_void_p, ctypes.c_int])
+               if a.lp_action in ("noop", "noop-fenced", "noop-held") else None)
+    fenced = {"noop-fenced": 1, "noop-held": 2}.get(a.lp_action, 0)
+    noop_pulse = (lambda: noop_fn(lp_ctx, fenced)) if noop_fn is not None else None
+    noop_rc = {}
+
     def preemptor():
         rng = random.Random(5)
         while not stop.is_set():
             time.sleep(rng.uniform(0.3, 1.7) * a.gap_us / 1e6)
+            if noop_pulse is not None:   # B6: pulse only, nothing written, nothing evicted
+                phase(5)
+                if nvtx: nvtx.range_push("noop_pulse")
+                rc = noop_pulse()
+                if nvtx: nvtx.range_pop()
+                noop_rc[rc] = noop_rc.get(rc, 0) + 1
+                phase(4)
+                n_susp[0] += 1
+                continue
             phase(1)
+            if nvtx: nvtx.range_push(f"suspend {n_susp[0]}")
             t0 = time.perf_counter()
             xs.pre.XQueueSuspend(xq, 1)
             lat.append((time.perf_counter() - t0) * 1e6)
+            if nvtx: nvtx.range_pop()
             phase(2)
             time.sleep(a.hold_us / 1e6)
             phase(3)
+            if nvtx: nvtx.range_push(f"resume {n_susp[0]}")
             xs.pre.XQueueResume(xq, 0)
+            if nvtx: nvtx.range_pop()
             phase(4)
             n_susp[0] += 1
 
@@ -175,7 +236,9 @@ def role_lp(a):
     print("LP_RESULT " + json.dumps({"susp": n_susp[0], "pulses": counter("XSm120Pulses"),
                                      "recovery": counter("XSm120RecoveryPulses"), "calls": calls, "bad": bad,
                                      "susp_us_p50": lat[len(lat) // 2] if lat else None,
-                                     "susp_us_p99": lat[int(len(lat) * 0.99)] if lat else None}), flush=True)
+                                     "susp_us_p99": lat[int(len(lat) * 0.99)] if lat else None,
+                                     "noop_rc": noop_rc}), flush=True)
+    print("LP_STAGES " + json.dumps(stage_stats()), flush=True)
     xs.destroy(hwq, xq)
 
 
@@ -190,7 +253,8 @@ def role_peer(a):
     xs = Bridge()
     hwq, xq = xs.create(s, 1)          # Level 1: trap handler installed, tenant registered, never pulses
     ts = set_timeslice(a.peer_timeslice_us)
-    print(f"PEER_READY mode={a.peer_mode} kernel_ms={k.kernel_ms:.2f} timeslice={ts}", flush=True)
+    print(f"PEER_READY mode={a.peer_mode} kernel_ms={k.kernel_ms:.2f} timeslice={ts} preempt={ctxsw_mode()}",
+          flush=True)
     # peer_mode: busy = launch continuously (always a runnable switch target);
     #            idle = resident tenant that never launches after setup (no runnable work to switch TO);
     #            duty = launch a burst then sleep so a runnable target exists only `--peer-duty` of the time.
@@ -248,6 +312,14 @@ def main():
     ap.add_argument("--lp-timeslice-us", type=int, default=-1, help="LP timeslice (fallback: --timeslice-us)")
     ap.add_argument("--peer-timeslice-us", type=int, default=-1, help="peer timeslice (fallback: --timeslice-us)")
     ap.add_argument("--peer-mode", default="busy", choices=["busy", "idle", "duty"])
+    ap.add_argument("--lp-action", default="suspend", choices=["suspend", "noop", "noop-fenced", "noop-held"],
+                    help="B6: suspend/resume (default) or fire no-op pulses (nothing written or evicted); "
+                         "noop-fenced: each no-op pulse preceded by the residency fence (H-03); "
+                         "noop-held: hold kernel + fence around each pulse (H-03')")
+    ap.add_argument("--lp-force-mode1", action="store_true", help="B6: Mode 1 eviction (XSCHED_SM120_FORCE_MODE1)")
+    ap.add_argument("--nvtx", action="store_true", help="A3: NVTX ranges around suspend / resume / pulse")
+    ap.add_argument("--lp-ctxsw-mode", default="default", choices=["default", "cta", "wfi", "cilp"],
+                    help="LP context's compute preemption mode (phase B; default: leave CUDA's CILP)")
     ap.add_argument("--peer-duty", type=float, default=0.25, help="runnable fraction for --peer-mode duty")
     ap.add_argument("--iters", type=int, default=0, help="kernel iterations (0: calibrate to --kernel-ms)")
     ap.add_argument("--no-peer", action="store_true")
@@ -270,7 +342,8 @@ def main():
         return 0
     peer_tag = "no" if a.no_peer else a.peer_mode + (f":{a.peer_duty}" if a.peer_mode == "duty" else "")
     tag = (f"mode={a.mode} peer={peer_tag} gap={a.gap_us:.0f} "
-           f"ts_lp={a.lp_timeslice_us or 'def'} ts_peer={a.peer_timeslice_us or 'def'}")
+           f"ts_lp={a.lp_timeslice_us or 'def'} ts_peer={a.peer_timeslice_us or 'def'} lp_ctxsw={a.lp_ctxsw_mode} "
+           f"action={a.lp_action}{'+mode1' if a.lp_force_mode1 else ''}")
     if os.path.exists(STOP_FILE):
         print(f"[CTXSW-RACE {tag}] SKIP | stop file present (an earlier run left the GPU unhealthy)", flush=True)
         return 0
@@ -322,7 +395,8 @@ def main():
     x1 = dmesg_xids()
     try:
         raw = open(a.phase_file, "rb").read(40).decode(errors="replace").split()
-        phase_txt = {"1": "in-suspend", "2": "suspended", "3": "in-resume", "4": "running"}.get(raw[0], raw[0]) + \
+        phase_txt = {"1": "in-suspend", "2": "suspended", "3": "in-resume", "4": "running",
+                     "5": "in-noop-pulse"}.get(raw[0], raw[0]) + \
             f" (susp #{raw[1]}, began {time.strftime('%H:%M:%S', time.localtime(float(raw[2])))}{raw[2][raw[2].find('.'):]})"
     except Exception:
         phase_txt = "-"
@@ -343,6 +417,9 @@ def main():
           f"{ready[9:]} | last {progs[-1] if progs else '-'} | result {res[10:] if res else '-'} | "
           f"peer {pres[12:] if pres else '-'} | lp wall {t_lp:.1f}s | new Xid {len(new)} (109: {xid109}) | "
           f"health {'ok' if ok_health else 'BAD'} | last phase {phase_txt} | first 719 at {err_ts}", flush=True)
+    st = next((l for l in lines if l.startswith("LP_STAGES")), None)
+    if st:
+        print("  stages: " + st[10:], flush=True)
     for l in new[:4]:
         print("  xid: " + l.split("NVRM: ", 1)[-1][:200], flush=True)
     for l in errs:
