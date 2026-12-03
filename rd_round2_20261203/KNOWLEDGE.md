@@ -346,3 +346,6 @@ vLLM TTFT 为 3.3–3.4 ms，高于 v60 的 3.0 ms。这一组排在 2.5 h 连�
 
 
 **R2-38（最终代码的 full 回归，v69，5080，提交 8830ebd）** R2-30 回退、并包含审查修正（R2-35 / R2-36）的最终代码：`regress_p3.py --suites full` **291 / 291 全部通过**（SYN 26、S1 45、S4 6、S5 8、S6 9、S7 145、S8 16、**S9 8 / 8（含此前失败的 `S9-ppl-glb-lv3`）**、ACC 28）。证据 `evidence/v69_final_full_regression.log`。【实测】
+
+
+**R2-39（quick 回归加入真实模型逐位测试）** R2-30 的教训：合成竞态内核约 200 万次挂起和 quick 回归都没有发现它，只有 full 回归里的真实模型测试发现了。quick 回归的 SYN 组新增 `SYN-real-ppl-glb-lv3`：GLB 多进程，HP 与困惑度 LP 分进程，LP 每次迭代都与进程内原生结果逐位比较，约 20 s。5080 上最终代码 quick 回归 **136 / 136**（v70，SYN 27 / 27，新项 LP 0 错）。以后对 trap 路径做的任何性能改动，quick 回归就能覆盖真实模型内核（多 warp CTA、块内同步）。证据 `evidence/v70_quick_with_real_ppl.log`。【实测】

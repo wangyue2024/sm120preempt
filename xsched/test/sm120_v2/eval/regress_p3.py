@@ -121,6 +121,12 @@ def plan(args):
                                           f"$EVAL/test_auto_legacy_p35.py --ref {out_dir}/auto_legacy_ref.json")
             # R2-25: drain-only + cluster launch control. FP8 row-wise scaled_mm (CUTLASS sm120, UGETNEXTWORKID) must
             # take the Level-1 boundary; with a suspended peer queue no run may leave stale CTA state entries.
+            # R2-37: a real-model bitwise check in the quick suite. The short post-restore settle (R2-30) passed
+            # ~2M synthetic suspensions and the quick suite, but corrupted this perplexity LP (GLB, separate HP
+            # process); only the full suite caught it. Real model kernels (multi-warp CTAs, block barriers)
+            # expose partial evictions that the synthetic race kernels do not.
+            L("SYN-real-ppl-glb-lv3", 600, f"HF_HUB_OFFLINE=1 $PY $EVAL/bench_mp_serving_p34.py run --mode glb-lv3 --lp ppl "
+                                           f"--out {os.path.join(out_dir, 'quick_real_ppl.jsonl')}")
             L("SYN-fp8-clc-peer", 900, "$PY $EVAL/test_mbarrier_drain_rd.py --workload fp8-rowwise --kernel-ms 20 "
                                        "--peer --suspensions 60 --unsuspended 10 --stale-scan")
             L("SYN-cudnn-drain-peer", 900, "$PY $EVAL/test_mbarrier_drain_rd.py --workload cudnn-sdpa --kernel-ms 15 "
