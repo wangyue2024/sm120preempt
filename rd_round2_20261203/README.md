@@ -21,6 +21,7 @@
 | P3-a 切回后驱逐机理 | 驻留性问题，不是硬件不可驱逐（R2-18） |
 | P3-b 饥饿保护 | 按头部内核年龄判定 + 只等头部内核：繁忙对端 p99 538 → 31 ms、K-109 p99 27 → 2.9 ms，LP 活性有保证（R2-19） |
 | P3-c 长 CTA 尾延迟 | 已知局限（R2-20） |
+| 最终构建 full 回归 | 291 / 291（v56，R2-29） |
 | P3-f 只排空 + cluster launch control 缺陷 | FP8 rowwise + 对端 3 / 360 错 → CLC 内核走 Level-1（`lv1_clc`，R2-25） |
 | P2-c Cluster 级排空 | 分析：需要 cluster 共识的 Guardian，暂缓 |
 | P2-d 极大网格 | 维持 F 阶段结论，暂缓 |

@@ -197,6 +197,7 @@ def main():
         pth.start()
     rng = random.Random(7)
     lat, bad = [], 0
+    diag = []
     stale_runs, stale_max, stale_scanned = 0, 0, 0
     try:
         stale_fn = ctypes.CDLL("libhalcuda.so").XSm120DebugStaleCtaStates if a.stale_scan else None
@@ -213,6 +214,14 @@ def main():
         lp.synchronize()
         if not same(result(), gold):
             bad += 1
+            if bad <= 2 and a.workload == "fp8-rowwise":        # diagnostics: which 128x128 tiles differ
+                r0, g0 = result()[0].float(), gold[0].float()
+                d = (r0 - g0).abs()
+                n = d.shape[0] // 128
+                tiles = (d.reshape(n, 128, n, 128).amax(dim=(1, 3)) > 0)
+                ratio = (r0 / g0.where(g0 != 0, torch.ones_like(g0)))[d > 0]
+                diag.append((i, int((d > 0).sum()), int(tiles.sum()), n * n, float(d.max()),
+                             float(ratio.median()) if ratio.numel() else 0.0))
         if stale_fn is not None:
             v = [ctypes.c_uint64(0) for _ in range(3)]
             stale_fn(*[ctypes.byref(x) for x in v])
@@ -259,7 +268,8 @@ def main():
           f"{peer_stat['suspends']} wrong {peer_stat['bad']} | pulses {pulses} drain rounds {drains} | routes {rs}"
           + (f" | stale CTA states: {stale_runs}/{len(lat)} runs, max {stale_max} of {stale_scanned} entries"
              if stale_fn is not None else "")
-          + (f" | peer diag (iter, n_wrong, max_abs, first, last) {peer_stat['diag']}" if peer_stat.get("diag") else ""),
+          + (f" | peer diag (iter, n_wrong, max_abs, first, last) {peer_stat['diag']}" if peer_stat.get("diag") else "")
+          + (f" | diag (run, n_wrong, wrong_tiles, tiles, max_abs, median_ratio) {diag}" if diag else ""),
           flush=True)
     return 0 if ok else 1
 

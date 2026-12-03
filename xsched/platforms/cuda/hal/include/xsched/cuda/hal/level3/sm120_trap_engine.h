@@ -280,7 +280,7 @@ public:
     Sm120StreamTelemetry Telemetry() const;
     bool ReadCtaEntries(std::vector<Sm120CtaEntry> &out, uint32_t count) const;
     /// R2-25 diagnostics: count non-zero CTA state entries if the stream is idle (cmd 0, no restore wave).
-    /// Returns false if the stream is busy / in a round.
+    /// Streams that are running, suspended or in a round are skipped (returns true).
     bool DebugStaleCtaStates(uint64_t *stale, uint64_t *scanned);
 
     /// @brief Diagnostics (XSCHED_SM120_TRACE_LAUNCH): after a Mode 5 evict, log up to

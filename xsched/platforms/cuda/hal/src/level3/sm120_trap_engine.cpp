@@ -2847,10 +2847,11 @@ bool Sm120StreamContext::DebugStaleCtaStates(uint64_t *stale, uint64_t *scanned)
     {
         std::lock_guard<std::mutex> lock(mu_);
         if (ctrl_dev_ == 0 || last_stream_ == nullptr) return true;
-        if (Driver::StreamQuery(last_stream_) != CUDA_SUCCESS) return false;
+        if (Driver::StreamQuery(last_stream_) != CUDA_SUCCESS) return true;      // busy: not checked
         Sm120ControlHeader hdr{};
         ScopedCudaCtx guard(ctx_);
-        if (!ReadHeaderLocked(&hdr) || hdr.cmd != 0 || hdr.is_restore_wave != 0) return false;
+        if (!ReadHeaderLocked(&hdr)) return true;
+        if (hdr.cmd != 0 || hdr.is_restore_wave != 0) return true;   // suspended / in a round: not checked
         count = static_cast<uint32_t>(std::min(dirty_ctas_, ctrl_cta_cap_));
     }
     std::vector<Sm120CtaEntry> e;
@@ -3998,7 +3999,8 @@ extern "C" __attribute__((visibility("default"))) void XSm120MemStats(uint64_t *
     if (streams) *streams = n;
 }
 
-// R2-25 diagnostics: CTA state entries left non-zero on idle Level-3 streams (should be 0).
+// R2-25 diagnostics: CTA state entries left non-zero on idle Level-3 streams (should be 0). Streams that are
+// running, suspended or in a round are skipped; the third output is reserved (always 0).
 extern "C" __attribute__((visibility("default"))) void XSm120DebugStaleCtaStates(uint64_t *stale, uint64_t *scanned,
                                                                                  uint64_t *busy_streams)
 {
