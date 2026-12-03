@@ -581,6 +581,8 @@ BAR0 脉冲在**发出时驻留在 GPU 上的上下文**中生效。没有 MPS �
 | `XSCHED_SM120_TEST_NO_INTERRUPT` / `_TEST_NO_PULSE` | 0 | 测试：插桩但挂起从不抢占 / 写 cmd 但不发脉冲 |
 | `XSCHED_SM120_PULSE_LOG` | 未设置 | 诊断：记录每次脉冲的主机时间与 BAR0 PTIMER，退出时写 `<前缀>.<pid>` |
 | `XSCHED_SM120_EVICT_STATS` | 0 | 诊断：累计 Mode 5 驱逐 / 排空 / Mode 1 退出的 CTA 数（`XSm120EvictStats`） |
+| `XSCHED_SM120_MBARRIER_DRAIN` | 1（第二轮） | 硬件 mbarrier / TMA 内核只排空（`cmd = 3`，插桩、不陷入、恢复走 Mode 1 重放，`XSm120DrainOnlyRounds`）；0 = Level-1 边界 |
+| `XSCHED_SM120_SWITCHED_DRAIN` | 1（第二轮） | 栅栏等过 ≥ 20 µs（挂起开始时本 context 不驻留）就不发脉冲、只排空（`XSm120SwitchedSkips`）；0 = 心跳门控后发脉冲 |
 
 ### 11.2 BAR0 与代理
 

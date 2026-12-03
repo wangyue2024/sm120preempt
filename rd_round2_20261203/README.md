@@ -1,0 +1,35 @@
+# 第二轮后续研发记录（2026-12-03）
+
+> 仅用于学术用途，不用于商用；个人工作记录。上一轮：[`../rd_followup_20261202/`](../rd_followup_20261202/README.md)。机制说明已并入主参考 [`../doc/SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.md`](../doc/SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.md) §3.13、§3.14。
+
+| 文件 | 内容 |
+|---|---|
+| [`00_规划与状态.md`](00_规划与状态.md) | P1 / P2 任务、验收标准与状态 |
+| [`KNOWLEDGE.md`](KNOWLEDGE.md) | 知识与事实 R2-01 起（带证据等级） |
+| [`JOURNAL.md`](JOURNAL.md) | 按时间的工作日志 |
+| [`P2_分析与取舍.md`](P2_分析与取舍.md) | 共享 arena、cluster 级排空、极大网格、TSG 方式的分析与暂缓理由 |
+| `evidence/` | 原始日志摘要（只保存在开发机，不入库） |
+
+## 本轮结果一览
+
+| 任务 | 结果 |
+|---|---|
+| P1-a 只排空（mbarrier / TMA） | `cmd = 3`；自写内核同步挂起 12–14 → 1.2 ms，cuDNN 融合注意力 9.4 → 0.36 ms；两卡约 700 次挂起 0 错；默认开 |
+| P1-b 多租户 | 切出即只排空：脉冲 −82 – −100%、时延不变；vLLM 默认 / 外来忙 / 两个 Level-3 / MPS 全部逐位正确；默认开 |
+| P2-a 共享 arena | 暂缓（与批量抢占冲突，收益约 0.1–0.2 GiB） |
+| P2-b 浸泡与大样本 | 两卡浸泡合计约 120 万次挂起 0 错、0 Xid；单租户挂起 p50 137–142 µs（R2-08、R2-13 – R2-15） |
+| P2-c Cluster 级排空 | 分析：需要 cluster 共识的 Guardian，暂缓 |
+| P2-d 极大网格 | 维持 F 阶段结论，暂缓 |
+
+## 新增环境变量
+
+| 变量 | 默认 | 作用 |
+|---|---|---|
+| `XSCHED_SM120_MBARRIER_DRAIN` | 1 | 硬件 mbarrier / TMA 内核只排空；0 = Level-1 边界 |
+| `XSCHED_SM120_SWITCHED_DRAIN` | 1 | 挂起开始时本 context 不驻留就不发脉冲；0 = 心跳门控后发脉冲 |
+
+## 新增工具
+
+- `xsched/test/sm120_v2/eval/kernels/mbarprobe.cu`：mbarrier + TMA bulk-copy 非幂等多波内核。
+- `xsched/test/sm120_v2/eval/test_mbarrier_drain_rd.py`：只排空正确性与挂起时延（`--peer` 他人脉冲、`--mixed` 混合流、`--workload cudnn-sdpa`）。
+- libhalcuda 导出：`XSm120DrainOnlyRounds`、`XSm120SwitchedSkips`；路由统计新增 `lv3_drain`（第 14 项）。

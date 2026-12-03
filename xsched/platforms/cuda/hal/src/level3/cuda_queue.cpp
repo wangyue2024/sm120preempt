@@ -55,6 +55,7 @@ enum Sm120RouteStat : int {
     kRouteLv1NoEngine,      // tier-1 item 4: trap engine unavailable (unknown driver layout) -> Level-1
     kRouteStarvationLv1,    // OBS-23: suspension that waited at the Level-1 boundary (starvation guard)
     kRouteLv1NameFilter,    // 2026-12: kernel name matches XSCHED_SM120_LV1_KERNELS -> Level-1 boundary
+    kRouteLv3DrainOnly,     // round 2 P1-a: hardware mbarrier / TMA kernel, drain-only Level-3 (XSCHED_SM120_MBARRIER_DRAIN)
     kRouteStatCount,
 };
 std::atomic<uint64_t> g_sm120_route_stats[kRouteStatCount] = {};
@@ -93,8 +94,9 @@ inline void CountRoute(Sm120RouteStat s)
 
 /// @brief Read (and optionally reset) SM120 adaptive-router counters.
 /// @param out   array of at least `n` uint64: [lv3_killable, lv1_mbarrier, lv1_cooperative,
-///              lv1_cluster, lv1_graph, lv1_uninstrumentable, lv1_short_cta, lv1_glb_sched]
-/// @param n     number of entries to copy (clamped to 7)
+///              lv1_cluster, lv1_graph, lv1_uninstrumentable, lv1_short_cta, lv1_glb_sched, rf_full,
+///              lv1_rf_full, lv1_no_engine, starvation_lv1, lv1_name, lv3_drain]
+/// @param n     number of entries to copy (clamped to the number of counters)
 /// @param reset non-zero to atomically reset the copied counters to zero
 /// @return number of entries written
 EXPORT_C_FUNC int XSm120GetRouteStats(uint64_t *out, int n, int reset)
@@ -157,8 +159,27 @@ bool CudaQueueLv3Trap::IsSm120Stream(CUstream stream)
     return (major * 10 + minor) == 120;
 }
 
+// Round 2 P1-a: the suspension mode is chosen from the last submitted kernel, but an earlier drain-only
+// kernel of this stream may still be running (stream order: one kernel at a time, the earliest unfinished).
+// Its warps must never be evicted, so while the event recorded after the last drain-only launch is pending
+// the whole suspension is drain-only.
+bool CudaQueueLv3Trap::DrainOnlyInFlight() const
+{
+    return drain_event_ != nullptr && Driver::EventQuery(drain_event_) == CUDA_ERROR_NOT_READY;
+}
+
+static bool MbarrierDrainEnabled()
+{
+    static const bool on = GetEnvOption("XSCHED_SM120_MBARRIER_DRAIN", true);   // default on (round 2 P1-a)
+    return on;
+}
+
 sm120::Sm120PreemptMode CudaQueueLv3Trap::SelectSm120Mode(const std::shared_ptr<HwCommand> &hw_cmd) const
 {
+    // Round 2 P1-a: a drain-only kernel (hardware mbarrier / TMA) is never trapped, also not in Mode 1.
+    if (auto k = std::dynamic_pointer_cast<CudaKernelCommand>(hw_cmd); k != nullptr && k->drain_only) {
+        return sm120::Sm120PreemptMode::kDrainOnly;
+    }
     if (const char *env = getenv("XSCHED_SM120_FORCE_MODE1")) {
         if (env[0] == '1') return sm120::Sm120PreemptMode::kEarlyExit;
     }
@@ -245,6 +266,10 @@ void CudaQueueLv3Trap::Launch(std::shared_ptr<HwCommand> hw_cmd)
                 return;
             }
             CUDA_ASSERT(kernel->LaunchWrapper(kStream));
+            if (kernel->drain_only && kernel->killable) {
+                if (drain_event_ == nullptr) Driver::EventCreate(&drain_event_, CU_EVENT_DISABLE_TIMING);
+                if (drain_event_ != nullptr) Driver::EventRecord(drain_event_, kStream);
+            }
             return;
         }
         if (std::dynamic_pointer_cast<CudaGraphCommand>(hw_cmd) != nullptr) {
@@ -304,7 +329,8 @@ void CudaQueueLv3Trap::Deactivate()
             if (cur != nullptr && (cur_k == nullptr || !cur_k->killable)) {
                 return;
             }
-            last_preempt_mode_ = sm120::Sm120PreemptMode::kEarlyExit;
+            last_preempt_mode_ = (cur_k->drain_only || DrainOnlyInFlight()) ? sm120::Sm120PreemptMode::kDrainOnly
+                                                                            : sm120::Sm120PreemptMode::kEarlyExit;
             if (!sm120::batch::Defer(sm120_stream_.get(), last_preempt_mode_)) {   // D3
                 sm120_stream_->PreemptStream(last_preempt_mode_);
             }
@@ -366,7 +392,7 @@ void CudaQueueLv3Trap::Interrupt()
             CountRoute(kRouteStarvationLv1);
             return;
         }
-        last_preempt_mode_ = SelectSm120Mode(cur);
+        last_preempt_mode_ = DrainOnlyInFlight() ? sm120::Sm120PreemptMode::kDrainOnly : SelectSm120Mode(cur);
         // D3: inside a suspension batch the pulse is deferred to batch::End() (one pulse for all
         // Level-3 queues of the context suspended by the same scheduler operation).
         if (!sm120::batch::Defer(sm120_stream_.get(), last_preempt_mode_)) {
@@ -628,6 +654,16 @@ void CudaQueueLv3Trap::OnHwCommandSubmit(std::shared_ptr<preempt::HwCommand> hw_
             }
             const auto *rec = sm120::Sm120GuardianRegistry::Instance(context_)->EnsureInstrumented(
                 kernel->kFuncHandle);
+            // Round 2 P1-a: XSCHED_SM120_MBARRIER_DRAIN=1 - a hardware mbarrier / TMA kernel stays trap-managed
+            // but drain-only: a suspension lets its running CTAs finish and drains the ones that have not
+            // started at the Entry Guardian (cmd 3; the handler NO-OPs such warps), instead of waiting for
+            // the whole kernel at the Level-1 boundary. Restore = Mode 1 replay of the drained CTAs.
+            if (rec != nullptr && rec->has_hw_mbarrier && MbarrierDrainEnabled()) {
+                CountRoute(kRouteLv3DrainOnly);
+                kernel->killable = true;
+                kernel->drain_only = true;
+                return;
+            }
             if (rec == nullptr || rec->has_hw_mbarrier) {
                 CountRoute(rec == nullptr ? kRouteLv1Uninstrumentable : kRouteLv1Mbarrier);
                 kernel->killable = false;

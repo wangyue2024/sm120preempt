@@ -455,7 +455,12 @@ const Sm120KernelRecord *Sm120GuardianRegistry::EnsureInstrumented(CUfunction fu
     if (clamped_regs < 255) clamped_regs = (clamped_regs + 1) & ~1;
 
     const bool has_mbar = BinaryHasHwMbarrier(static_cast<const uint8_t *>(orig_bin), orig_bin_sz);
-    if (has_mbar) {
+    // Round 2 P1-a: with XSCHED_SM120_MBARRIER_DRAIN=1 an mbarrier / TMA kernel is instrumented like any other
+    // (the Entry Guardian runs before the kernel's own code, so it does not touch mbarrier / TMA state); the
+    // router then makes it drain-only (cmd 3: never trapped / evicted). Otherwise it stays uninstrumented
+    // and takes the Level-1 boundary.
+    static const bool mbar_drain = GetEnvOption("XSCHED_SM120_MBARRIER_DRAIN", true);   // default on (round 2 P1-a)
+    if (has_mbar && !mbar_drain) {
         Sm120KernelRecord rec;
         rec.func              = func;
         rec.ep_orig           = ep_orig;
@@ -528,6 +533,7 @@ const Sm120KernelRecord *Sm120GuardianRegistry::EnsureInstrumented(CUfunction fu
     rec.static_smem_bytes = static_smem;
     rec.has_calls         = has_calls;
     rec.loop_free         = loop_free;
+    rec.has_hw_mbarrier   = has_mbar;   // round 2 P1-a: instrumented, drain-only
 
     auto [ins_it, inserted] = records_.emplace(func, rec);
     (void)inserted;

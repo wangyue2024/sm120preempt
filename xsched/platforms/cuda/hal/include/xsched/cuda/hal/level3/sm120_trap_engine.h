@@ -18,6 +18,9 @@ namespace xsched::cuda::sm120
 enum class Sm120PreemptMode : uint32_t
 {
     kEarlyExit = 1, // Mode 1: Idempotent fast early-exit + CTA-granular replay
+    kDrainOnly = 3, // Round 2 P1-a: drain only (cmd 3) - CTAs that have not started exit at the Entry
+                    // Guardian, running CTAs are never trapped / evicted and run to completion; no pulse.
+                    // For kernels whose state cannot be saved (hardware mbarrier / TMA). Restore = Mode 1 replay.
     kTrapFrame = 5, // Mode 5: Non-idempotent universal trap-frame evict + BPT.TRAP restore
 };
 
@@ -26,6 +29,7 @@ enum Sm120CommandWord : uint32_t
     kCmdNormal       = 0,
     kCmdMode1Evict   = 1,
     kCmdMode1Replay  = 2,
+    kCmdDrainOnly    = 3,   // Guardian drains (cmd != 0); the handler dispatcher NO-OPs every cmd but 1 / 5 / 6
     kCmdMode5Evict   = 5,
     kCmdMode5Restore = 6,
 };
@@ -112,7 +116,10 @@ public:
     /// stream (small linear copies only execute while the context is resident). Called right before
     /// a pulse so the pulse lands on this context and not on a context switch in progress.
     /// XSCHED_SM120_RESIDENCY_FENCE=0 disables it. Returns the fence time in microseconds (-1: off/failed).
-    int64_t ResidencyFence();
+    int64_t ResidencyFence(bool allow_skip = false);
+    /// Round 2 P1-b: with XSCHED_SM120_SWITCHED_DRAIN=1, ResidencyFence(true) returns kFenceSkipPulse when the
+    /// fence had to wait (this context was switched out): the caller then skips the pulse and only drains.
+    static constexpr int64_t kFenceSkipPulse = -2;
     /// H-03' (2026-12): keep THIS context busy across a pulse so it cannot go idle and start a
     /// context switch-out exactly when the pulse arrives. Launches a 1-CTA hold kernel (polls a
     /// host-mapped flag, bounded ~20 ms) on a private stream; EndPulseHold releases it.
@@ -321,6 +328,7 @@ private:
     std::vector<CUdeviceptr> retired_arenas_;
     size_t retired_bytes_ = 0;               // N2: bytes in retired_arenas_
     bool arena_lazy_ = false;                // N2: VMM-reserved arena, physical backing at arm time
+    bool drain_only_round_ = false;          // round 2 P1-a: the armed suspension is drain-only (no pulse)
     size_t arena_need_ = 0;                  // N2: largest arena requirement to back
     size_t arena_mapped_ = 0;                // N2: physically backed bytes from arena_dev_
     std::vector<std::pair<CUmemGenericAllocationHandle, size_t>> arena_chunks_;

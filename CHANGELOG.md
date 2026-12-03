@@ -2,6 +2,18 @@
 
 All notable changes to the Blackwell (`sm_120`) Level-3 transparent preemption and scheduling system are documented in this file.
 
+## [Unreleased] - 2026-12-03 — Round 2: drain-only for mbarrier / TMA kernels, switched-out drain
+
+Docs: `rd_round2_20261203/` (plan / status, knowledge R2-01.., journal, P2 analysis), `{NEW}` §3.13 / §3.14; updates in the capability assessment, defect ledger §10.16, principles §11.1b, manual ch. 11, root report.
+
+### Added
+- **Drain-only Level-3 for hardware-mbarrier / TMA kernels** (`XSCHED_SM120_MBARRIER_DRAIN`, default 1): a new command word `cmd = 3`. The Entry Guardian drains every new CTA for any non-zero cmd, and the trap handler's dispatcher acts only on 1 / 5 / 6, so such kernels can be instrumented without ever being trapped. Suspension = running CTAs finish, CTAs that have not started exit at the Guardian; restore = Mode 1 replay. No pulse, no hold kernel, no context / host pulse locks, no recovery pulses; a stream with a drain-only kernel possibly still in flight (event after each such launch) always suspends drain-only. Route statistic `lv3_drain`, `XSm120DrainOnlyRounds`. Self-written mbarrier + TMA kernel: synchronous suspend 12-14 -> 1.2 ms; cuDNN fused attention (sm_120 TMA kernel): 9.4 -> 0.36 ms; ~700 suspensions on both GPUs, 0 errors.
+- **Switched-out drain** (`XSCHED_SM120_SWITCHED_DRAIN`, default 1): when the residency fence had to wait (the context was switched out when the suspension began), skip the heartbeat gate and the pulse and let the suspension complete by draining (such pulses evict almost nothing). Pulses with a foreign busy context -82..-100% on both GPUs at unchanged latency; managed cross-process suspensions (ready gate) still use Mode 5. `XSm120SwitchedSkips`.
+- Tests: `kernels/mbarprobe.cu` + `test_mbarrier_drain_rd.py` (`--peer`, `--mixed`, `--workload cudnn-sdpa`).
+
+### Validation
+- RTX 5080 quick regression + 21 round-2 entries 154/154, 0 Xid; vLLM 3B default / with a busy foreign process / two Level-3 processes / MPS all bitwise exact; MPS kill injection 10/10.
+
 ## [Unreleased] - 2026-12-03 — Follow-up R&D round: cross-context safety, multi-tenant Level-3, MPS, A3 observability
 
 Docs: `doc/SM120_V2_LEVEL3_RD_FOLLOWUP_MECHANISMS_ZH.md` (main reference: mechanisms, collected knowledge, tools, environment variables, results), `rd_followup_20261202/` (plan status, knowledge K-01..K-112, journal, stage reports A/B/C/D/F/A3, summary), plan `SM120_后续研发方向与详细规划_ZH.md`; updates in the capability assessment, defect ledger §10.15, principles doc (§2.2/§9.4/§9.9 notes, §11.1b), technical manual chapter 11, architecture §6, root report.

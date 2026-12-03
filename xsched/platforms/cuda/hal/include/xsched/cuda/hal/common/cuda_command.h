@@ -67,6 +67,7 @@ public:
     mutable CUfunction lazy_func_handle_ = nullptr;
 
     bool killable = false;
+    bool drain_only = false;   // SM120 round 2 P1-a: trap-managed but drain-only (hardware mbarrier / TMA kernel)
     /// DEF-17 duration-aware routing: when set, Level-3 Launch() times this launch with CUDA events
     /// so the router can learn whether the kernel is short enough for the Level-1 route.
     uint64_t route_probe_key = 0;

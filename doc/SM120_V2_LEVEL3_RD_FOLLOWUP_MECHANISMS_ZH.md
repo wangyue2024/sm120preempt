@@ -1,4 +1,4 @@
-# SM120 Level-3 后续研发：新机制原理、实现与知识体系（2026-12-02 – 12-03）
+# SM120 Level-3 后续研发：新机制原理、实现与知识体系（2026-12-02 – 12-03，含第二轮）
 
 > 仅用于学术用途，不用于商用；本资料为个人整理、尚未公开，仅代表个人观点。
 > 硬件：RTX 5060（GB206，30 SM，驱动 595.99.02，带桌面）、RTX 5080（GB203，84 SM，驱动 580.95.05，无显示、多人共享）。分支 `phase3-def20-production-testing`。
@@ -61,8 +61,10 @@
 | DEF-34（寄存器文件满时不陷入） | 当前构建与 11-27 的旧构建都**不复现**，台账已更正 | K-54、K-57、K-83、K-90 |
 | 驻留情况只能推测 | **A3 非注入 FECS 读取器**：直接看到每个 context 的驻留区间，并与脉冲对齐 | K-108、K-111 |
 | — | **新认识**：有外来上下文分时时，挂起主要靠 Entry Guardian 排空而非陷阱驱逐；能否驱逐取决于挂起开始时本 context 是否驻留 | K-109、K-112 |
+| mbarrier / TMA 内核只能在 Level-1 边界挂起（第二轮 P1-a） | **只排空**（`cmd = 3`）：没开始的 CTA 在 Guardian 处退出、运行中的不被陷入；自写 mbarrier + TMA 内核同步挂起 12–14 → 1.2 ms，**cuDNN 融合注意力 9.4 → 0.36 ms**，两卡 0 错 | R2-03、R2-07、R2-11 |
+| 有外来 context 时每次挂起都要门控 + 脉冲（第二轮 P1-b） | **切出即只排空**：挂起开始时本 context 不驻留就不发脉冲；两卡脉冲 −82 – −100%、时延不变、0 错 | R2-05、R2-06、R2-12 |
 
-最终默认配置的 5080 quick 回归 141 / 141、0 Xid（v42）。
+最终默认配置的 5080 quick 回归 141 / 141、0 Xid（v42）；第二轮新默认（只排空 + 切出即只排空）quick 回归 + 专项 154 / 154、0 Xid（v45）。
 
 ### 1.2 挂起路径的变化（概览）
 
@@ -444,6 +446,32 @@ cuMemcpy2DAsync_v2(&c, ctrl_op_stream_);
 
 `FireBar0PulseTimed`（`sm120_bar0_proxy.h`）在置位与撤销之间读 `NV_PTIMER_TIME_0`（原有的非 PRI 刷新读），并在前后各读一次 `NV_PTIMER_TIME_1`，按低位回绕关系拼成 64 位时间；只在脉冲日志开启时使用（多两次非 posted 读），不改变 D10 安全法则（置位期间不读 PGRAPH PRI 寄存器）。
 
+
+### 3.13 只排空（第二轮 P1-a：硬件 mbarrier / TMA 内核）
+
+**问题**：使用硬件 mbarrier（SASS `SYNCS.*`）的内核——典型是 TMA 批量拷贝流水线（`UBLKCP`）——其在途拷贝与 mbarrier 事务计数无法随 Mode 5 现场保存，原来一律走 Level-1 边界：挂起要等整个内核跑完。本栈上 cuDNN 融合注意力前向（`SDPBackend.CUDNN_ATTENTION`）就是这样的内核（R2-07、R2-10），将来的 FlashAttention-3/4、CUTLASS 3.x 也是。
+
+**关键观察**（R2-01）：Entry Guardian 在 `cmd != 0` 时一律把新 CTA 排空（`state = 2`、`entry_dec = 2`、认领 `active_kernel_idx`），而陷入处理程序的分发器只对 `cmd` 为 6（恢复）、1（Mode 1）、5（Mode 5）动作，其余值一律 NO-OP RTT；恢复波次用 `cmd & 1` 区分恢复与驱逐。所以一个新的奇数命令字 **`cmd = 3`** 天然就是“只排空、不驱逐”：没开始的 CTA 在入口退出，运行中的 warp 即使被别人（同 context 的其他流、其他进程）的脉冲打到也原样返回。
+
+**实现**：
+
+- `Sm120PreemptMode::kDrainOnly`、`kCmdDrainOnly = 3`。`ArmPreemptLocked` 对它不提交 arena、不做租户检查（不发脉冲，碰不到别人），写 `cmd = 3`；`PreemptStream` 不取上下文 / 主机级脉冲锁（只写本流控制头，R2-04），不启动保持内核、不做栅栏、不发脉冲；`ConfirmPreemptLocked` 只等运行中的 CTA 跑完，不发恢复脉冲；`PreemptBatch` 只在批量中有非只排空成员时才发脉冲。恢复走 Mode 1 重放（`cmd = 2`）：已完成的 CTA（state 0）在入口跳过，排空的 CTA（state 2）重跑。
+- Guardian（`sm120_guardian.cpp`）：原来对 mbarrier 内核完全不插桩（R2-02）；只排空开启时照常前置 Guardian（它在内核自身代码之前运行，只用入口寄存器与 0 号屏障，不触碰 mbarrier / TMA 状态），记录仍标 `has_hw_mbarrier`。
+- 队列（`cuda_queue.cpp`）：路由 `lv3_drain`（`kRouteLv3DrainOnly`），命令标志 `CudaKernelCommand::drain_only`；`SelectSm120Mode` 对它返回 `kDrainOnly`，Level-2 的 Deactivate 同样不用 Mode 1。**在途保护**：挂起模式按最后提交的内核选择，但同一流中更早的只排空内核可能仍在运行（流内按序执行）——每次发射只排空内核后记录一个事件，事件未完成时（`DrainOnlyInFlight()`）整个挂起按只排空处理，防止排在其后的普通内核选中 Mode 5 而驱逐仍在运行的 mbarrier 内核。
+- 开关 `XSCHED_SM120_MBARRIER_DRAIN`（默认 1；0 = 恢复 Level-1 边界）；计数 `XSm120DrainOnlyRounds()`。
+
+**代价与边界**：挂起时延 = 运行中 CTA 的剩余时间（而不是整个内核）；单 CTA 就跑满整个内核的 persistent 内核得不到好处。Cluster 内核不能直接套用（同一 cluster 的 CTA 可能做出不同决定而挂死，R2-09），仍走 Level-1。
+
+**效果**（R2-03、R2-07、R2-11）：自写 mbarrier + TMA 非幂等内核（20 ms）同步挂起 p50 12–14 → 1.2 ms（5060 / 5080 一致；32 波时 0.43–0.49 ms）；cuDNN 融合注意力（15 ms）p50 9.4 → 0.36–0.39 ms（约 24–26×）；两卡合计约 700 次挂起（含混合流、被同 context 另一队列的脉冲打中）0 错、0 Xid。
+
+### 3.14 切出即只排空（第二轮 P1-b）
+
+**观察**（K-112）：挂起开始时本 context 不驻留（栅栏要等）的轮次，脉冲几乎驱逐不到 CTA（约 11%）——待发 CTA 本来就会在 Guardian 处排空；这些轮次却要付心跳门控（约 50–60 µs）与一次全卡脉冲的代价与风险。
+
+**实现**：`ResidencyFence(allow_skip = true)` 在栅栏等过 ≥ `XSCHED_SM120_FENCE_SETTLE_MIN_US`（20 µs）时直接返回 `kFenceSkipPulse`，调用方（`PreemptStream`、`PreemptBatch`）跳过门控与脉冲，只靠排空完成挂起（cmd 仍是 1 / 5：运行中的 CTA 若被其他脉冲打到仍按原模式处理）。恢复脉冲路径（`ConfirmPreemptLocked` 停滞时）不跳过。开关 `XSCHED_SM120_SWITCHED_DRAIN`（默认 1）；计数 `XSm120SwitchedSkips()`。
+
+**效果**（R2-05、R2-06、R2-12）：5060 上有受害者时脉冲减少约 93–97%（4096³ GEMM 2,238 → 70、解码形状 GEMM 4,323 → 118、DEF-27 竞态测试 9,826 → 683）；5080 上 4096³ GEMM 5,024 → 905（有驱逐的轮次 773 → 772：省掉的正是不驱逐的脉冲）、解码形状 GEMM 6,359 → 34、竞态测试 10,242 → 0；同步挂起 p50 / p90 / p99 与吞吐不变，0 错、0 Xid。受控跨进程场景（GLB 就绪门控：HP 等 LP 挂起完成才发射）中 LP 挂起时仍驻留，脉冲照常（vLLM 3B 2,922 次），Mode 5 驱逐照常使用。附带好处：有外来 context 时不再有“脉冲紧跟切入”（K-77 窗口），每次脉冲的跨 context 残余风险按同比例下降。无外来 context 时栅栏立即完成，行为不变（单租户仍是 Mode 5 驱逐）。
+
 ---
 
 ## 4. A3 观测工具链：非注入 FECS 读取器与时钟对齐
@@ -540,9 +568,11 @@ cuMemcpy2DAsync_v2(&c, ctrl_op_stream_);
 | `XSCHED_SM120_TEST_NO_INTERRUPT` / `_TEST_NO_PULSE` | 0 | 测试：从不抢占 / 不发脉冲 | §3.12 |
 | `XSCHED_SM120_PULSE_LOG` | 未设置 | 脉冲日志（含 BAR0 PTIMER） | §3.12 |
 | `XSCHED_SM120_EVICT_STATS` | 0 | 驱逐统计（逐轮记录） | §3.12 |
+| `XSCHED_SM120_MBARRIER_DRAIN` | **1**（第二轮） | 硬件 mbarrier / TMA 内核只排空；0 = Level-1 边界 | §3.13 |
+| `XSCHED_SM120_SWITCHED_DRAIN` | **1**（第二轮） | 挂起开始时本 context 不驻留（栅栏等过 ≥ 20 µs）就不发脉冲、只排空；0 = 门控后发脉冲 | §3.14 |
 | `XSCHED_SM120_L3_MODE=tsg` | — | 论文 TSG 方式（原有，本轮作为基线评测） | §2.12 |
 
-新增导出（libhalcuda）：`XSm120GetComputePreemptMode`、`XSm120SetComputePreemptMode`、`XSm120StageStats`、`XSm120TestNoopPulse` / `XSm120TestNoopPulse2`（测试）、`XSm120SuspendBatchBegin` / `End`、`XSm120BatchStats`、`XSm120FenceSettles`、`XSm120FenceResettles`、`XSm120HeartbeatStats`、`XSm120MemStats`、`XSm120EvictStats`。libpreempt：`xsched::preempt::SuspendBatch`。
+新增导出（libhalcuda）：`XSm120GetComputePreemptMode`、`XSm120SetComputePreemptMode`、`XSm120StageStats`、`XSm120TestNoopPulse` / `XSm120TestNoopPulse2`（测试）、`XSm120SuspendBatchBegin` / `End`、`XSm120BatchStats`、`XSm120FenceSettles`、`XSm120FenceResettles`、`XSm120HeartbeatStats`、`XSm120MemStats`、`XSm120EvictStats`；第二轮：`XSm120DrainOnlyRounds`、`XSm120SwitchedSkips`。libpreempt：`xsched::preempt::SuspendBatch`。
 
 ---
 
@@ -564,12 +594,15 @@ cuMemcpy2DAsync_v2(&c, ctrl_op_stream_);
 | MPS 故障注入（杀死 Level-3 客户端） | 修复后默认 40 / 40 无连带、0 Xid（修复前约 12%） | K-110 |
 | 7B-AWQ 自动 KV（延迟 arena） | 与原生逐位一致（KV 预算 1.86 vs 1.87 GiB） | K-96、K-100 |
 | DEF-34 几何 | 两卡、新旧构建均快速陷入、结果正确 | K-83、K-90 |
+| 第二轮：mbarrier / TMA 内核只排空（自写内核、cuDNN 注意力、混合流、被他人脉冲打中） | 两卡约 700 次挂起 0 错、0 Xid | R2-03、R2-08、R2-11 |
+| 第二轮新默认：quick 回归 + 21 项专项（含 vLLM 默认 / 外来忙 / 两个 Level-3 / MPS、MPS 故障注入） | **154 / 154**，0 Xid | R2-13 |
+| 第二轮新默认浸泡（两个 Level-3 进程 CTA / 默认、WMMA + 受害者、vLLM 外来忙 800 请求、纯 Mode 5 与混合占空比 4 × 300 s） | 约 120 万次挂起、约 46 万次脉冲 0 错、0 Xid | R2-14、R2-15 |
 
 ### 7.2 时延与性能
 
 | 项目 | 结果 | 条目 |
 |---|---|---|
-| 单 context、无对端挂起 P50 | 约 255 → 164–179 µs | K-41、K-86 |
+| 单 context、无对端挂起 P50 | 约 255 → 164–179 µs → **137–142 µs**（第二轮：`fence` 默认下用缓存的租户检查） | K-41、K-86、R2-15 |
 | 对端忙时挂起 P50 | 1,544–1,567 → 1,254（CE 写入 + 栅栏）→ 1,311 µs（心跳门控） | K-41、K-86 |
 | 每个挂起 / 恢复周期主机侧等待（对端忙） | 约 8.3 → 1.2 ms；40 s 内完成的挂起 +70% | K-43 |
 | 4 队列组挂起（批量） | P50 378 → 216 µs，P99 575 → 239 µs | K-45 |
@@ -577,6 +610,8 @@ cuMemcpy2DAsync_v2(&c, ctrl_op_stream_);
 | vLLM 7B-AWQ | HP TTFT 3.0–3.1 ms（Level-1 8.0、原生 6.2–6.4 ms）、E2E P50 30.1 ms（Level-1 47.4、原生 67.4 ms），LP 吞吐约 90% | K-65、K-100 |
 | vLLM 3B + 外来忙进程（`fence` 默认） | HP TTFT p50 6.1 ms、E2E p50 53.2 ms（无外来进程 3.0 / 29.9 ms；差别主要是外来进程的时间片），200 / 200 逐位正确 | v39 |
 | 多租户时 Mode 5 驱逐 | 5080：单租户 79% 的轮次、有外来 context 时约 15% | K-109、K-112 |
+| mbarrier / TMA 内核同步挂起（第二轮） | 自写内核 12–14 → 1.2 ms；cuDNN 融合注意力 9.4 → 0.36 ms | R2-11 |
+| 有外来 context 时的脉冲数（第二轮） | −82 – −100%，时延不变 | R2-12 |
 
 ---
 
@@ -593,6 +628,7 @@ cuMemcpy2DAsync_v2(&c, ctrl_op_stream_);
 | 跨进程（非 MPS）、LP 进程只有一个忙流 | 可选 `XSCHED_SM120_L3_MODE=tsg`（论文 TSG 方式，无陷入），HP 延迟与 Mode 5 相当 | K-93、K-97 |
 | Level-3 context 内有不被驱逐的并发流 | 可选 `XSCHED_SM120_LV3_CTXSW_MODE=cta`（正确性样本不足） | K-30、K-35 |
 | vLLM 端到端逐位比较（评测） | 用 `--lp-kv-blocks` 固定 KV 容量并在同一容量下生成参考（延迟 arena 默认后自动 KV 也可） | K-63、K-96 |
+| 负载含 mbarrier / TMA 内核（如 cuDNN 融合注意力） | 默认（只排空）；若怀疑某内核在只排空下有问题，`XSCHED_SM120_MBARRIER_DRAIN=0` 退回 Level-1 | R2-07、R2-11 |
 | 某个内核在 Level-3 下有问题 | `XSCHED_SM120_LV1_KERNELS=<名字子串>` 把它路由到 Level-1 | K-59 |
 
 ---
@@ -606,10 +642,11 @@ cuMemcpy2DAsync_v2(&c, ctrl_op_stream_);
 | DEF-27 的精确机理（为何“时间片开始后约 200 µs”的脉冲致命） | 触发条件已消除 | 同上 |
 | 同一 context 中不被驱逐的流的“陷入后返回”残余风险（约 1.7×10⁻⁵ / 脉冲） | 批量抢占按比例降低暴露；CTA 模式可消除但样本不足 | 更大样本验证 CTA 模式 |
 | arena 显存（每流 160–228 MiB） | 延迟提交后不影响 KV 预算 | 同一 context 的流共享 arena（全局槽位分配） |
-| mbarrier / TMA、Cluster、协作内核 | 当前负载中为 0；均退化为 Level-1 | 先做 F3(b)“mbarrier 内核只排空不驱逐”（约 1 周），其余见 F 分析 |
+| mbarrier / TMA、Cluster、协作内核 | **mbarrier / TMA 已改为只排空**（第二轮，§3.13）；Cluster 不能直接套用（同一 cluster 会分裂而挂死），协作内核只排空无收益 | Cluster 需要共识 Guardian（约 1–2 周，见 `rd_round2_20261203/P2_分析与取舍.md`） |
 | 极大网格恢复成本（每次挂起 +2–4 ms / 百万 CTA） | 饥饿保护防活锁 | “只重发未完成部分”（约 1–2 周） |
 | 图展平 CPU 代价（约 5%） | 可接受 | 实例化时插桩（约 2 周），优先级低 |
-| 多租户挂起时延（约等于等自己的时间片） | 机制固有 | 跨进程可考虑 TSG 方式；或研究在别的 context 驻留时只武装、切回后立即排空 |
+| 多租户挂起时延（约等于等自己的时间片） | 机制固有；第二轮“切出即只排空”去掉了这类挂起中 82–100% 的脉冲而时延不变 | 跨进程可考虑 TSG 方式 |
+| 同 context 共享 arena | 暂缓（与批量抢占冲突，收益约 0.1–0.2 GiB / 进程） | 见 `rd_round2_20261203/P2_分析与取舍.md` |
 
 ---
 
@@ -627,4 +664,5 @@ cuMemcpy2DAsync_v2(&c, ctrl_op_stream_);
 | [`../rd_followup_20261202/S_本轮总结与部署建议.md`](../rd_followup_20261202/S_本轮总结与部署建议.md) | 本轮总结 |
 | [`SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md`](SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md) §2.4 后 | 能力评估的 12-03 更新 |
 | [`SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md`](SM120_V2_PHASE3_DEFECT_LEDGER_ZH.md) §10.15 | 缺陷台账的本轮条目 |
-| `rd_followup_20261202/evidence/` | 原始日志与测量数据（已脱敏；只保存在开发机，不入库，关键数字已转录到上述文档） |
+| [`../rd_round2_20261203/`](../rd_round2_20261203/) | 第二轮记录：规划与状态、知识 R2-01 – R2-xx、日志、P2 分析与取舍 |
+| `rd_followup_20261202/evidence/`、`rd_round2_20261203/evidence/` | 原始日志与测量数据（已脱敏；只保存在开发机，不入库，关键数字已转录到上述文档） |

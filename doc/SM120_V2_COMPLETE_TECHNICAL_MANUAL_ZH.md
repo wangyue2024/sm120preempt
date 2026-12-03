@@ -720,6 +720,8 @@ Host (调度器 / HP 线程)                    GPU (LP Stream / SM120 硬件)  
 | 批量抢占（`SuspendBatch` + `PreemptBatch`） | 同一 context 多个队列都已武装时，一个全卡脉冲即可同时驱逐 | 开 |
 | 计算抢占模式控制 | 经 libcuda 的 RM 句柄读写 CILP / CTA / WFI | 不改 |
 | A3 诊断 | 非注入 FECS 读取器 + 脉冲时经 BAR0 读 PTIMER，直接观察脉冲落点 | 关（工具） |
+| 只排空（第二轮） | 新命令字 `cmd = 3`：Guardian 对任何非零 cmd 都排空新 CTA，处理程序只对 1 / 5 / 6 动作，所以 mbarrier / TMA 内核可以插桩而永不被陷入 | 开 |
+| 切出即只排空（第二轮） | 挂起开始时本 context 不驻留（栅栏等过）就不发脉冲，靠排空完成 | 开 |
 
 ### 11.3 对本手册既有表述的更正
 

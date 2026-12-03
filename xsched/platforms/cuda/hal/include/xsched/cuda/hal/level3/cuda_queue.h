@@ -46,6 +46,8 @@ protected:
     int64_t starve_cnt_ = 0;   // CU_DEVICE_ATTRIBUTE_MAX_REGISTERS_PER_MULTIPROCESSOR (DEF-34)
     mutable std::mutex last_kernel_mtx_;
     std::shared_ptr<preempt::HwCommand> last_kernel_ = nullptr;
+    CUevent drain_event_ = nullptr;   // round 2 P1-a: recorded after each drain-only kernel launch
+    bool DrainOnlyInFlight() const;
     bool relaunched_ = false;   // Reactivate relaunched a kernel this round
 };
 

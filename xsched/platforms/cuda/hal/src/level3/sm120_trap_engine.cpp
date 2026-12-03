@@ -1947,6 +1947,8 @@ static std::atomic<uint64_t> g_recovery_pulses{0};
 // (one extra DtoH) and sums how the stream drained: CTAs saved by Mode 5 (evicted), CTAs that exited at
 // the Entry Guardian (drained) and Mode 1 exits.
 static std::atomic<uint64_t> g_ev_rounds{0}, g_ev_evicted{0}, g_ev_drained{0}, g_ev_mode1{0}, g_ev_nonzero{0};
+// Round 2 P1-a: drain-only suspensions (XSm120DrainOnlyRounds).
+static std::atomic<uint64_t> g_drain_rounds{0};
 
 static int64_t NowUs()
 {
@@ -2053,7 +2055,8 @@ static void WaitAtLeastUs(int64_t us);
 static std::atomic<uint64_t> g_fence_settles{0};   // pulses delayed by the fence settle (K-77)
 static std::atomic<uint64_t> g_fence_resettles{0}; // re-check fence found the context switched out again (K-80)
 static std::atomic<uint64_t> g_hb_gates{0};        // pulses released by the heartbeat streak (K-82)
-static std::atomic<uint64_t> g_hb_timeouts{0};     // heartbeat streak not seen in time -> fence fallback
+static std::atomic<uint64_t> g_hb_timeouts{0};
+static std::atomic<uint64_t> g_switched_skips{0};  // round 2 P1-b: pulses skipped by XSCHED_SM120_SWITCHED_DRAIN     // heartbeat streak not seen in time -> fence fallback
 static std::atomic<uint64_t> g_arena_maps{0};      // N2: lazy arena backing commits
 
 // K-82: wait until the hold kernel's heartbeat (hold_flag_host_ + 8) has advanced continuously for
@@ -2091,7 +2094,7 @@ bool Sm120TrapEngine::WaitResidentStreak(int64_t streak_us, int64_t timeout_us)
     }
 }
 
-int64_t Sm120TrapEngine::ResidencyFence()
+int64_t Sm120TrapEngine::ResidencyFence(bool allow_skip)
 {
     static const bool on = GetEnvOption("XSCHED_SM120_RESIDENCY_FENCE", true);
     if (!on) return -1;
@@ -2137,6 +2140,14 @@ int64_t Sm120TrapEngine::ResidencyFence()
         GetEnvInt64("XSCHED_SM120_FENCE_SETTLE_MIN_US", v);
         return std::max<int64_t>(v, 0);
     }();
+    // Round 2 P1-b (default on since R2-05 / R2-06): the context was switched out when the fence was issued. Pulses then evict
+    // CTAs only in ~11% of the rounds (K-112: CTAs that have not started drain at the Guardian anyway), so
+    // optionally skip the heartbeat gate and the pulse and let the suspension complete by draining.
+    static const bool switched_drain = GetEnvOption("XSCHED_SM120_SWITCHED_DRAIN", true);   // default on (round 2 R2-05/06)
+    if (allow_skip && switched_drain && waited_us >= settle_min_us) {
+        g_switched_skips.fetch_add(1, std::memory_order_relaxed);
+        return kFenceSkipPulse;
+    }
     if (settle_us > 0 && waited_us >= settle_min_us) {
         // K-82: preferred - the hold kernel's heartbeat (bumped every few hundred ns while this context
         // runs on GR) shows residency directly: wait for an uninterrupted streak of settle_us, then pulse
@@ -2998,7 +3009,10 @@ bool Sm120StreamContext::PreemptStream(Sm120PreemptMode mode)
     std::unique_lock<std::mutex> pulse_lock(engine_->PulseMutex(), std::defer_lock);
     struct StageReset { Sm120StreamContext *c; ~StageReset() { c->SetStage(0); } } stage_reset{this};
     HostPulseGuard host_lock;   // destroyed before pulse_lock: host lock released first
-    if (Sm120TrapEngine::CtxPulseGate()) {
+    // Round 2 P1-a: a drain-only suspension fires no pulse and only writes this stream's control header, so
+    // it neither needs the context / host pulse locks nor has to wait for other queues' restores; holding
+    // them while its running CTAs finish would only delay other queues' pulses.
+    if (Sm120TrapEngine::CtxPulseGate() && mode != Sm120PreemptMode::kDrainOnly) {
         SetStage(1);
         pulse_lock.lock();
         host_lock.Lock(dev_);
@@ -3008,10 +3022,19 @@ bool Sm120StreamContext::PreemptStream(Sm120PreemptMode mode)
     SetStage(3);
     std::lock_guard<std::mutex> lock(mu_);
     if (!ArmPreemptLocked(mode)) return false;
+    if (mode == Sm120PreemptMode::kDrainOnly) {      // round 2 P1-a: no hold, fence or pulse
+        g_drain_rounds.fetch_add(1, std::memory_order_relaxed);
+        ConfirmPreemptLocked();
+        return true;
+    }
 
     SetStage(50);   // H-03: hold this context busy + residency fence (pulse only while it runs on GR)
     const uint32_t hold = engine_->BeginPulseHold();
-    engine_->ResidencyFence();
+    if (engine_->ResidencyFence(true) == Sm120TrapEngine::kFenceSkipPulse) {   // round 2 P1-b experiment
+        engine_->EndPulseHold(hold);
+        ConfirmPreemptLocked();
+        return true;
+    }
     SetStage(51);   // A4: the pulse itself
     const bool pulsed = engine_->FireEvictPulse();
     engine_->EndPulseHold(hold);
@@ -3044,9 +3067,13 @@ void Sm120StreamContext::WarnPulseFailed()
 bool Sm120StreamContext::ArmPreemptLocked(Sm120PreemptMode mode)
 {
     if (!engine_->IsReady() || ctrl_dev_ == 0) return false;
+    // Round 2 P1-a: a drain-only suspension never pulses and never evicts, so it needs neither arena
+    // backing nor the tenant check (nothing of anyone else's can be hit).
+    const bool drain_only = (mode == Sm120PreemptMode::kDrainOnly);
+    drain_only_round_ = drain_only;
     // N2: a lazy arena gets its physical backing before the first trap can write to it; if that fails,
     // no pulse (the suspension waits at the Level-1 boundary).
-    if (arena_lazy_ && !EnsureArenaBackedLocked()) {
+    if (!drain_only && arena_lazy_ && !EnsureArenaBackedLocked()) {
         static std::atomic<int> warned{0};
         if (warned.fetch_add(1) < 3) {
             XWARN("sm120_arena: cannot back the lazy arena (%zu B needed): suspension without a pulse", arena_need_);
@@ -3055,7 +3082,7 @@ bool Sm120StreamContext::ArmPreemptLocked(Sm120PreemptMode mode)
     }
     // DEF-40: no pulse while a context outside XSched is on the GPU (before any cmd write, so the
     // suspension behaves exactly like Level 1: running kernels complete).
-    if (!TenantGuard::Instance().PulseAllowed(dev_)) return false;
+    if (!drain_only && !TenantGuard::Instance().PulseAllowed(dev_)) return false;
     ScopedCudaCtx guard(ctx_);
     SetStage(31);   // A4: read control header (DtoH + sync)
 
@@ -3093,8 +3120,8 @@ bool Sm120StreamContext::ArmPreemptLocked(Sm120PreemptMode mode)
     // If preempting mid-restore (cmd==6 or 2), ALSO preserve active_kernel_idx (+0x08..+0x0f) so
     // queued K2 exits cleanly at Entry Guardian Slot 51 instead of stealing active_kernel_idx!
     const bool was_restore_wave = (hdr.cmd == kCmdMode5Restore || hdr.cmd == kCmdMode1Replay);
-    const uint32_t new_cmd = (mode == Sm120PreemptMode::kEarlyExit)
-                           ? kCmdMode1Evict : kCmdMode5Evict;
+    const uint32_t new_cmd = drain_only ? kCmdDrainOnly
+                           : (mode == Sm120PreemptMode::kEarlyExit) ? kCmdMode1Evict : kCmdMode5Evict;
     control_dirty_ = true;
     ctrl_host_->cmd = new_cmd;
     ctrl_host_->evicted_slots = 0u;
@@ -3152,7 +3179,14 @@ void Sm120StreamContext::ConfirmPreemptLocked()
         if (v != nullptr && sscanf(v, "%d,%d", &k, &us) < 1) k = 0;
         return std::make_pair(k, us);
     }();
-    for (int e = 0; e < extra.first && last_stream_ != nullptr; ++e) {
+    // Round 2 P1-a: a drain-only round waits for the running CTAs to finish; no recovery pulses (they
+    // would only trap this kernel's warps, which take the NO-OP path under cmd 3, and hit other contexts).
+    if (drain_only_round_) {
+        while (last_stream_ != nullptr && Driver::StreamQuery(last_stream_) == CUDA_ERROR_NOT_READY) {
+            WaitAtLeastUs(20);
+        }
+    }
+    for (int e = 0; !drain_only_round_ && e < extra.first && last_stream_ != nullptr; ++e) {
         if (extra.second > 0) std::this_thread::sleep_for(std::chrono::microseconds(extra.second));
         if (Driver::StreamQuery(last_stream_) != CUDA_ERROR_NOT_READY) break;
         if (!TenantGuard::Instance().PulseAllowed(dev_)) break;
@@ -3266,6 +3300,7 @@ bool Sm120StreamContext::PreemptBatch(const std::vector<std::pair<Sm120StreamCon
     host_lock.Lock(engine->Device());
     engine->WaitOtherRestoresLocked(nullptr);   // batch members' own restores are awaited by their arm
     std::vector<Sm120StreamContext *> armed;
+    bool need_pulse = false;   // round 2 P1-a: drain-only members (cmd 3) need no pulse
     for (const auto &it : items) {
         Sm120StreamContext *st = it.first;
         st->SetStage(3);
@@ -3273,18 +3308,27 @@ bool Sm120StreamContext::PreemptBatch(const std::vector<std::pair<Sm120StreamCon
         if (st->ArmPreemptLocked(it.second)) {
             st->SetStage(52);   // D3: armed, waiting for the batch pulse
             armed.push_back(st);
+            if (it.second == Sm120PreemptMode::kDrainOnly) {
+                g_drain_rounds.fetch_add(1, std::memory_order_relaxed);
+            } else {
+                need_pulse = true;
+            }
         } else {
             st->SetStage(0);
         }
     }
     if (armed.empty()) return false;
     Sm120StreamContext *lead = armed[0];
-    lead->SetStage(50);
-    const uint32_t hold = engine->BeginPulseHold();
-    engine->ResidencyFence();
-    lead->SetStage(51);
-    const bool pulsed = engine->FireEvictPulse();
-    engine->EndPulseHold(hold);
+    bool pulsed = true;
+    if (need_pulse) {
+        lead->SetStage(50);
+        const uint32_t hold = engine->BeginPulseHold();
+        if (engine->ResidencyFence(true) != Sm120TrapEngine::kFenceSkipPulse) {   // round 2 P1-b
+            lead->SetStage(51);
+            pulsed = engine->FireEvictPulse();
+        }
+        engine->EndPulseHold(hold);
+    }
     if (!pulsed) {
         WarnPulseFailed();
         for (Sm120StreamContext *st : armed) st->SetStage(0);
@@ -3708,6 +3752,18 @@ extern "C" __attribute__((visibility("default"))) void XSm120EvictStats(uint64_t
     if (drained) *drained = g_ev_drained.load();
     if (mode1) *mode1 = g_ev_mode1.load();
     if (rounds_with_evictions) *rounds_with_evictions = g_ev_nonzero.load();
+}
+
+/// Round 2 P1-a: number of drain-only suspensions (hardware-mbarrier / TMA kernels; no pulse).
+extern "C" __attribute__((visibility("default"))) uint64_t XSm120DrainOnlyRounds()
+{
+    return xsched::cuda::sm120::g_drain_rounds.load();
+}
+
+/// Round 2 P1-b: pulses skipped because the context had been switched out (XSCHED_SM120_SWITCHED_DRAIN=1).
+extern "C" __attribute__((visibility("default"))) uint64_t XSm120SwitchedSkips()
+{
+    return xsched::cuda::sm120::g_switched_skips.load();
 }
 
 extern "C" __attribute__((visibility("default"))) void XSm120DumpStreams()
