@@ -103,6 +103,8 @@ def main():
                                  a.chunk, blocks, a.threads, ctypes.c_void_p(lp.cuda_stream))
             assert rc == 0, rc
 
+    snapshots = {}                                     # R2-28: inputs / goldens must stay unchanged
+
     if a.workload == "cudnn-sdpa":
         from torch.nn.attention import sdpa_kernel, SDPBackend
         q = torch.randn(2, 16, a.seq, 128, device="cuda", dtype=torch.bfloat16)
@@ -124,6 +126,9 @@ def main():
         sa = torch.rand(a.gemm, 1, device="cuda", generator=g) + 0.5
         sb = torch.rand(1, a.gemm, device="cuda", generator=g) + 0.5
         acc = torch.zeros(a.gemm, a.gemm, device="cuda", dtype=torch.bfloat16)
+        for _n, _t in (("fp8 A", a8), ("fp8 B", b8), ("scale a", sa), ("scale b", sb)):
+            snapshots[_n] = (_t, _t.view(torch.uint8).cpu().clone() if _t.dtype == torch.float8_e4m3fn
+                             else _t.cpu().clone())
 
         def call(iters):                               # iters = repetitions; acc makes the chain non-idempotent
             with torch.cuda.stream(lp):
@@ -152,6 +157,7 @@ def main():
     call(iters); lp.synchronize(); gold = result()
     t0 = time.perf_counter(); call(iters); lp.synchronize(); k_ms = (time.perf_counter() - t0) * 1e3
     det = same(result(), gold)
+    snapshots["golden"] = (gold[0], gold[0].cpu().clone())
 
     from bench_mp_serving_p34 import Bridge
     xs = Bridge()
@@ -171,6 +177,8 @@ def main():
                 pg = torch.tanh(pg @ px)
         ps.synchronize()
         phwq, pxq = xs.create(ps, 3)
+        snapshots["peer px"] = (px, px.cpu().clone())
+        snapshots["peer golden"] = (pg[0] if isinstance(pg, tuple) else pg, (pg[0] if isinstance(pg, tuple) else pg).cpu().clone())
 
         def peer():
             r = random.Random(11)
@@ -240,7 +248,32 @@ def main():
     if a.peer:
         pth.join()
         xs.destroy(phwq, pxq)
+    torch.cuda.synchronize()
+    code_verify = ""
+    if os.environ.get("XSCHED_SM120_DEBUG_CODE_VERIFY") == "1":
+        try:
+            cv = [ctypes.c_uint64(0), ctypes.c_uint64(0)]
+            ctypes.CDLL("libhalcuda.so").XSm120DebugVerifyCode(ctypes.byref(cv[0]), ctypes.byref(cv[1]))
+            code_verify = f" | code images checked {cv[0].value} corrupted {cv[1].value}"
+        except (OSError, AttributeError):
+            pass
+    changed = []
+    for _n, (_t, _c) in snapshots.items():
+        _now = _t.view(torch.uint8).cpu() if _t.dtype == torch.float8_e4m3fn else _t.cpu()
+        if not torch.equal(_now, _c):
+            changed.append(f"{_n} ({int((_now != _c).sum())} elems)")
     xs.destroy(hwq, xq)
+    # R2-28: after the queues are gone, recompute natively (no XQueue, no suspension)
+    post_native = ""
+    if a.peer:
+        call(iters); lp.synchronize()
+        fp8_ok = same(result(), gold)
+        with torch.cuda.stream(ps):
+            y = px.clone()
+            for _ in range(4):
+                y = torch.tanh(y @ px)
+        ps.synchronize()
+        post_native = f" | native after destroy: main {'ok' if fp8_ok else 'WRONG'} peer {'ok' if torch.equal(y, pg) else 'WRONG'}"
     pulses = -1
     try:
         g = ctypes.CDLL("libhalcuda.so").XSm120Pulses
@@ -256,7 +289,7 @@ def main():
     except (OSError, AttributeError):
         pass
     s = sorted(lat)
-    ok = det and first_ok and bad == 0 and unsusp_bad == 0 and peer_stat["bad"] == 0 and stale_runs == 0
+    ok = det and first_ok and bad == 0 and unsusp_bad == 0 and peer_stat["bad"] == 0 and stale_runs == 0 and not changed
     mode = "lv1" if os.environ.get("XSCHED_SM120_MBARRIER_DRAIN") == "0" else "drain"
     mode += ("+" + a.workload) if a.workload != "mbar" else ""
     mode += "+peer" if a.peer else ""
@@ -269,7 +302,9 @@ def main():
           + (f" | stale CTA states: {stale_runs}/{len(lat)} runs, max {stale_max} of {stale_scanned} entries"
              if stale_fn is not None else "")
           + (f" | peer diag (iter, n_wrong, max_abs, first, last) {peer_stat['diag']}" if peer_stat.get("diag") else "")
-          + (f" | diag (run, n_wrong, wrong_tiles, tiles, max_abs, median_ratio) {diag}" if diag else ""),
+          + (f" | diag (run, n_wrong, wrong_tiles, tiles, max_abs, median_ratio) {diag}" if diag else "")
+          + (f" | INPUTS CHANGED: {changed}" if changed else (" | inputs intact" if snapshots else ""))
+          + code_verify + post_native,
           flush=True)
     return 0 if ok else 1
 

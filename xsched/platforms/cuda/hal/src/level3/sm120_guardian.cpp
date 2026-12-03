@@ -374,11 +374,58 @@ bool GuardianBarRedEnabled()
     return on;
 }
 
-std::shared_ptr<Sm120GuardianRegistry> Sm120GuardianRegistry::Instance(CUcontext ctx)
+static std::mutex &RegistryMapMutex()
 {
-    static std::mutex s_mtx;
+    static std::mutex m;
+    return m;
+}
+
+static std::map<CUcontext, std::shared_ptr<Sm120GuardianRegistry>> &RegistryMap()
+{
     // Leaked (DEF-33): no driver calls from static destructors at process exit.
     static auto *s_map = new std::map<CUcontext, std::shared_ptr<Sm120GuardianRegistry>>();
+    return *s_map;
+}
+
+void Sm120GuardianRegistry::VerifyCode(uint64_t *checked, uint64_t *corrupted)
+{
+    std::lock_guard<std::mutex> lock(mu_);
+    CUcontext prev = nullptr;
+    Driver::CtxGetCurrent(&prev);
+    if (prev != ctx_) Driver::CtxSetCurrent(ctx_);
+    std::vector<uint8_t> buf;
+    for (const auto &[va, img] : images_) {
+        buf.assign(img.size(), 0);
+        cuXtraInstrMemcpyDtoH(buf.data(), va, img.size(), op_stream_);
+        Driver::StreamSynchronize(op_stream_);
+        ++*checked;
+        if (memcmp(buf.data(), img.data(), img.size()) != 0) {
+            size_t first = 0, n = 0;
+            for (size_t i = 0; i < img.size(); ++i) {
+                if (buf[i] != img[i]) { if (n++ == 0) first = i; }
+            }
+            ++*corrupted;
+            XWARN("sm120_diag: instrumented code at %#llx (%zu B) differs from its image: %zu bytes, first at +%#zx",
+                  static_cast<unsigned long long>(va), img.size(), n, first);
+        }
+    }
+    if (prev != ctx_) Driver::CtxSetCurrent(prev);
+}
+
+void Sm120GuardianRegistry::VerifyAll(uint64_t *checked, uint64_t *corrupted)
+{
+    std::vector<std::shared_ptr<Sm120GuardianRegistry>> regs;
+    {
+        std::lock_guard<std::mutex> lock(RegistryMapMutex());
+        for (auto &kv : RegistryMap()) regs.push_back(kv.second);
+    }
+    for (auto &r : regs) r->VerifyCode(checked, corrupted);
+}
+
+std::shared_ptr<Sm120GuardianRegistry> Sm120GuardianRegistry::Instance(CUcontext ctx)
+{
+    std::mutex &s_mtx = RegistryMapMutex();
+    auto *s_map = &RegistryMap();
     std::lock_guard<std::mutex> lock(s_mtx);
     auto it = s_map->find(ctx);
     if (it != s_map->end()) return it->second;
@@ -508,7 +555,13 @@ const Sm120KernelRecord *Sm120GuardianRegistry::EnsureInstrumented(CUfunction fu
     if (Driver::CtxGetLimit(&stack_limit, CU_LIMIT_STACK_SIZE) != CUDA_SUCCESS) stack_limit = 4096;
     const uint32_t lmem_cap = ConfiguredLmemCapBytes(lmem_static, has_calls, stack_limit);
 
-    const size_t total_alloc = (kGuardianBytes + orig_bin_sz + 127ULL) & ~127ULL;
+    // R2-28 diagnostics: XSCHED_SM120_DEBUG_INSTR_PAD_KB adds a gap after each instrumented image (layout test).
+    static const int64_t instr_pad = [] {
+        int64_t v = 0;
+        GetEnvInt64("XSCHED_SM120_DEBUG_INSTR_PAD_KB", v);
+        return v < 0 ? 0 : v * 1024;
+    }();
+    const size_t total_alloc = (kGuardianBytes + orig_bin_sz + static_cast<size_t>(instr_pad) + 127ULL) & ~127ULL;
     const CUdeviceptr ep_inst = instr_mem_->Alloc(total_alloc);
     if ((ep_inst & 0x7fULL) != 0) {
         XERRO("sm120_guardian: unaligned ep_inst %#llx",
@@ -520,6 +573,13 @@ const Sm120KernelRecord *Sm120GuardianRegistry::EnsureInstrumented(CUfunction fu
     cuXtraInstrMemcpyHtoD(ep_inst, guardian_code.data(), kGuardianBytes, op_stream_);
     cuXtraInstrMemcpyHtoD(ep_inst + kGuardianBytes, orig_bin, orig_bin_sz, op_stream_);
     Driver::StreamSynchronize(op_stream_);
+    static const bool code_verify = GetEnvOption("XSCHED_SM120_DEBUG_CODE_VERIFY", false);
+    if (code_verify) {                                   // R2-28 diagnostics
+        std::vector<uint8_t> img(kGuardianBytes + orig_bin_sz);
+        memcpy(img.data(), guardian_code.data(), kGuardianBytes);
+        memcpy(img.data() + kGuardianBytes, orig_bin, orig_bin_sz);
+        images_.emplace_back(ep_inst, std::move(img));
+    }
 
     cuXtraSetEntryPoint(func, ep_inst);
     if (static_cast<size_t>(clamped_regs) > cuXtraGetLocalRegsPerThread(func)) {
@@ -591,3 +651,12 @@ const Sm120KernelRecord *Sm120GuardianRegistry::EnsureInstrumented(CUfunction fu
 }
 
 } // namespace xsched::cuda::sm120
+
+// R2-28 diagnostics: compare every instrumented image with what was written (XSCHED_SM120_DEBUG_CODE_VERIFY=1).
+extern "C" __attribute__((visibility("default"))) void XSm120DebugVerifyCode(uint64_t *checked, uint64_t *corrupted)
+{
+    uint64_t c = 0, k = 0;
+    xsched::cuda::sm120::Sm120GuardianRegistry::VerifyAll(&c, &k);
+    if (checked) *checked = c;
+    if (corrupted) *corrupted = k;
+}

@@ -4,6 +4,7 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include "xsched/cuda/hal/common/cuda.h"
 
@@ -80,6 +81,10 @@ public:
     const Sm120KernelRecord *EnsureInstrumented(CUfunction func);
     const Sm120KernelRecord *Find(CUfunction func);
     size_t InstrumentedCount();
+    /// R2-28 diagnostics (XSCHED_SM120_DEBUG_CODE_VERIFY=1): re-read every instrumented image from instruction
+    /// memory and compare it with the bytes written at instrumentation time.
+    void VerifyCode(uint64_t *checked, uint64_t *corrupted);
+    static void VerifyAll(uint64_t *checked, uint64_t *corrupted);
 
 private:
     CUcontext ctx_ = nullptr;
@@ -88,6 +93,7 @@ private:
     std::unique_ptr<InstrMemAllocator> instr_mem_;
     std::mutex mu_;
     std::unordered_map<CUfunction, Sm120KernelRecord> records_;
+    std::vector<std::pair<CUdeviceptr, std::vector<uint8_t>>> images_;   // R2-28 diagnostics
 };
 
 } // namespace xsched::cuda::sm120
