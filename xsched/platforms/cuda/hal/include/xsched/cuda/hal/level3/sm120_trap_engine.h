@@ -162,6 +162,8 @@ public:
     static void DumpAll(const char *why);
     /// N2: add the device memory held by this engine's stream contexts.
     void AddMemUsage(size_t *ctrl, size_t *arena, size_t *retired, size_t *streams);
+    /// R2-25 diagnostics: CTA state entries that are non-zero while their stream is idle (stale).
+    void DebugStaleCtaStates(uint64_t *stale, uint64_t *scanned, uint64_t *busy_streams);
 
 private:
     CUstream hold_stream_ = nullptr;
@@ -275,6 +277,9 @@ public:
 
     Sm120StreamTelemetry Telemetry() const;
     bool ReadCtaEntries(std::vector<Sm120CtaEntry> &out, uint32_t count) const;
+    /// R2-25 diagnostics: count non-zero CTA state entries if the stream is idle (cmd 0, no restore wave).
+    /// Returns false if the stream is busy / in a round.
+    bool DebugStaleCtaStates(uint64_t *stale, uint64_t *scanned);
 
     /// @brief Diagnostics (XSCHED_SM120_TRACE_LAUNCH): after a Mode 5 evict, log up to
     /// `max_ctas` State-B CTAs of the active kernel with slot id, warp mask and the saved

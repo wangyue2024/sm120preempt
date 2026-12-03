@@ -19,7 +19,7 @@ import torch
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 ROUTES = ["lv3_killable", "lv1_mbarrier", "lv1_coop", "lv1_cluster", "lv1_graph", "lv1_uninstr", "lv1_short_cta",
-          "lv1_glb", "rf_full", "lv1_rf_full", "lv1_no_engine", "starvation_lv1", "lv1_name", "lv3_drain"]
+          "lv1_glb", "rf_full", "lv1_rf_full", "lv1_no_engine", "starvation_lv1", "lv1_name", "lv3_drain", "lv1_clc"]
 
 
 def build():
@@ -59,8 +59,14 @@ def main():
     ap.add_argument("--peer", action="store_true",
                     help="a second Level-3 queue in this process runs normal (Mode 5) kernels and is suspended "
                          "every ~1 ms: its pulses trap the mbarrier kernel's warps, which must take the NO-OP path")
-    ap.add_argument("--workload", default="mbar", choices=["mbar", "cudnn-sdpa"],
-                    help="mbar: kernels/mbarprobe.cu; cudnn-sdpa: cuDNN fused attention (TMA / mbarrier on sm_120)")
+    ap.add_argument("--workload", default="mbar", choices=["mbar", "cudnn-sdpa", "fp8-rowwise"],
+                    help="mbar: kernels/mbarprobe.cu; cudnn-sdpa: cuDNN fused attention (TMA / mbarrier on sm_120); "
+                         "fp8-rowwise: torch._scaled_mm with row-wise scales (CUTLASS sm120 TMA GEMM)")
+    ap.add_argument("--gemm", type=int, default=8192, help="fp8-rowwise: M = N = K")
+    ap.add_argument("--stale-scan", action="store_true",
+                    help="R2-25: after every suspended run, count CTA state entries left non-zero on idle streams")
+    ap.add_argument("--unsuspended", type=int, default=10,
+                    help="with --peer: runs that are never suspended (only the peer's pulses hit them)")
     ap.add_argument("--seq", type=int, default=8192, help="cudnn-sdpa sequence length")
     ap.add_argument("--mixed", action="store_true",
                     help="interleave a normal non-idempotent kernel with the mbarrier kernel on the same stream")
@@ -111,6 +117,23 @@ def main():
 
         def result():
             return (o.clone(),)
+    elif a.workload == "fp8-rowwise":
+        g = torch.Generator(device="cuda").manual_seed(5)
+        a8 = (torch.randn(a.gemm, a.gemm, device="cuda", generator=g) / 4).to(torch.float8_e4m3fn)
+        b8 = (torch.randn(a.gemm, a.gemm, device="cuda", generator=g) / 4).to(torch.float8_e4m3fn).t()
+        sa = torch.rand(a.gemm, 1, device="cuda", generator=g) + 0.5
+        sb = torch.rand(1, a.gemm, device="cuda", generator=g) + 0.5
+        acc = torch.zeros(a.gemm, a.gemm, device="cuda", dtype=torch.bfloat16)
+
+        def call(iters):                               # iters = repetitions; acc makes the chain non-idempotent
+            with torch.cuda.stream(lp):
+                acc.zero_()
+                for _ in range(max(1, iters // 1000)):
+                    acc.mul_(0.5).add_(torch._scaled_mm(a8, b8, sa, sb, out_dtype=torch.bfloat16))
+        blocks = -1
+
+        def result():
+            return (acc.clone(),)
     else:
         def result():
             return (out.clone(), mix.clone()) if a.mixed else (out.clone(),)
@@ -118,7 +141,7 @@ def main():
     def same(r, g):
         return all(torch.equal(x, y) for x, y in zip(r, g))
 
-    if a.workload == "cudnn-sdpa":
+    if a.workload in ("cudnn-sdpa", "fp8-rowwise"):
         call(1000); lp.synchronize()
         t0 = time.perf_counter(); call(1000); lp.synchronize(); t1 = time.perf_counter() - t0
         iters = 1000 * max(1, int(a.kernel_ms / 1e3 / t1))
@@ -164,10 +187,21 @@ def main():
                 ps.synchronize()
                 if not torch.equal(y, pg):
                     peer_stat["bad"] += 1
+                    if peer_stat["bad"] <= 3:                  # diagnostics: how wrong, and where
+                        d = (y - pg).abs()
+                        nz = torch.nonzero(d.flatten()).flatten()
+                        peer_stat.setdefault("diag", []).append(
+                            (peer_stat["suspends"], int(nz.numel()), float(d.max()),
+                             int(nz[0]) if nz.numel() else -1, int(nz[-1]) if nz.numel() else -1))
         pth = threading.Thread(target=peer, daemon=True)
         pth.start()
     rng = random.Random(7)
     lat, bad = [], 0
+    stale_runs, stale_max, stale_scanned = 0, 0, 0
+    try:
+        stale_fn = ctypes.CDLL("libhalcuda.so").XSm120DebugStaleCtaStates if a.stale_scan else None
+    except (OSError, AttributeError):
+        stale_fn = None
     for i in range(a.suspensions):
         call(iters)
         time.sleep(rng.uniform(0.15, 0.7) * k_ms / 1e3)   # mid-kernel
@@ -179,9 +213,16 @@ def main():
         lp.synchronize()
         if not same(result(), gold):
             bad += 1
+        if stale_fn is not None:
+            v = [ctypes.c_uint64(0) for _ in range(3)]
+            stale_fn(*[ctypes.byref(x) for x in v])
+            stale_scanned = max(stale_scanned, v[1].value)
+            if v[0].value:
+                stale_runs += 1
+                stale_max = max(stale_max, v[0].value)
     # with --peer: also some runs that are never suspended (the peer's pulses hit them with cmd 0)
     unsusp_bad = 0
-    for i in range(10 if a.peer else 0):
+    for i in range(a.unsuspended if a.peer else 0):
         call(iters); lp.synchronize()
         if not same(result(), gold):
             unsusp_bad += 1
@@ -206,16 +247,19 @@ def main():
     except (OSError, AttributeError):
         pass
     s = sorted(lat)
-    ok = det and first_ok and bad == 0 and unsusp_bad == 0 and peer_stat["bad"] == 0
+    ok = det and first_ok and bad == 0 and unsusp_bad == 0 and peer_stat["bad"] == 0 and stale_runs == 0
     mode = "lv1" if os.environ.get("XSCHED_SM120_MBARRIER_DRAIN") == "0" else "drain"
-    mode += "+cudnn-sdpa" if a.workload == "cudnn-sdpa" else ""
+    mode += ("+" + a.workload) if a.workload != "mbar" else ""
     mode += "+peer" if a.peer else ""
     mode += "+mixed" if a.mixed else ""
     print(f"[MBAR-DRAIN {mode}{(' ' + a.tag) if a.tag else ''}] {'PASS' if ok else 'FAIL'} | blocks {blocks} "
           f"({a.waves} waves x {sms} SM x {bps.value}/SM) iters {iters} kernel {k_ms:.1f} ms | suspend (sync) "
           f"p50 {s[len(s) // 2]:.3f} p90 {s[int(len(s) * .9)]:.3f} max {s[-1]:.3f} ms | wrong {bad}/{len(lat)} "
-          f"| det {det} first {first_ok} | unsuspended-with-peer wrong {unsusp_bad} | peer suspends "
-          f"{peer_stat['suspends']} wrong {peer_stat['bad']} | pulses {pulses} drain rounds {drains} | routes {rs}",
+          f"| det {det} first {first_ok} | unsuspended-with-peer wrong {unsusp_bad}/{a.unsuspended if a.peer else 0} | peer suspends "
+          f"{peer_stat['suspends']} wrong {peer_stat['bad']} | pulses {pulses} drain rounds {drains} | routes {rs}"
+          + (f" | stale CTA states: {stale_runs}/{len(lat)} runs, max {stale_max} of {stale_scanned} entries"
+             if stale_fn is not None else "")
+          + (f" | peer diag (iter, n_wrong, max_abs, first, last) {peer_stat['diag']}" if peer_stat.get("diag") else ""),
           flush=True)
     return 0 if ok else 1
 

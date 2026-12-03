@@ -96,3 +96,57 @@ quick 回归 + 专项 **144 / 144**。
 | 旧保护 | 182 / 27 ms | 4,968 / 28.8 ms | — | — |
 
 **结论**：减小 T 只能把 LP 吞吐提高 2–3 倍，HP 尾延迟却随之变差，单租户长内核也开始误判（T = 50 ms 时出现 51 次）。旧保护的 LP 吞吐来自频繁让 HP 等完全部在途工作，这与“HP 优先”相矛盾。所以默认保持 T = 200 ms、只等头部内核：饥饿保护只保证 LP 的**活性**；LP 的份额（公平性）应由调度策略层决定，而不是由这个保护顺带提供。偏重 LP 吞吐的部署可以用 `XSCHED_SM120_STARVATION_LEGACY=1`，或 `XSCHED_SM120_STARVATION_HEAD_WAIT_MS=0` 加较小的 T。真实服务负载（vLLM）下两者没有差别。证据 `evidence/v50_starve_age_headonly.log`。【实测】
+
+**R2-23（覆盖面再调研：cluster 内核与 FP8 TMA GEMM，5060）** 在一个 Level-3 队列上跑约 40 种算子变体，记录路由统计：mm（16 / 128 / 1 / 4096 / 8192 的各种形状 × bf16 / fp16 / fp32 / tf32）、FP8 `_scaled_mm`（tensorwise / rowwise × 3 种形状）、int8 `_int_mm`、bmm、三种 SDPA 后端、layer_norm / softmax / cross_entropy / topk / sort / cumsum / nonzero、conv3d / 深度卷积 / 转置卷积、`torch.compile`（max-autotune，Triton 内核）。
+- **没有任何一个走 `lv1_cluster`**：本栈（PyTorch + cuBLAS / cuDNN / CUTLASS / Triton，sm_120）的常见算子不启动 thread block cluster。所以 P2-c（cluster 一致排空，需要新的 CAS 编码与按 launch 的共识 Guardian，并有 cluster 分裂挂死的风险）目前没有实际收益，维持暂缓。
+- **FP8 rowwise `_scaled_mm` 是 TMA / mbarrier 内核**，自动走只排空（`lv3_drain`），是 cuDNN 注意力之后第二个用到只排空的生产内核。tensorwise 版本是普通内核（`lv3_killable`）。`test_mbarrier_drain_rd.py --workload fp8-rowwise`（8192³ 加非幂等累加链，40 次同步挂起）：Level-1 与只排空都 0 错误，加同 context 的对端队列也 0 错误；但挂起 p50 只从 9.4 降到 8.7 ms，约等于内核的剩余时间。推断它是**持久化内核**：CUTLASS 3.x 的 TMA warp-specialized GEMM 默认用持久化 tile 调度，每个 CTA 循环处理多个 tile、一直活到内核结束，所以“等在途 CTA 跑完”就等于等整个内核。此处 CUPTI 不支持 sm_120，nsys 生成了 3.6 GB 未转换的流，没能拿到 grid，是根据时延推断。
+- **含义**：只排空对“非持久、CTA 短”的 TMA 内核（cuDNN 注意力：9.4 → 0.36 ms）效果显著；对持久化 TMA 内核只保证正确，时延仍是内核边界。持久化内核要更细的粒度，需要内核在 tile 边界配合（tile 调度器检查 cmd），不在透明抢占的范围内。【实测 + 推断】
+
+**R2-24（P2-d 的可行性结论）** “极大网格只重发未完成部分”要以偏移后的较小网格重发，并改写所有 `S2R SR_CTAID` 读取（加基址偏移）。但较小的网格会改变 `gridDim`：grid-stride 循环（`i += gridDim.x * blockDim.x`）与按 gridDim 分块的归约会算错。`gridDim` 在 SASS 里多数是常量 bank 操作数（`c[0x0][0xc]` 等），直接嵌在任意指令里，无法像 `S2R` 那样逐点改写。所以只对“经 SASS 扫描确认不读 nctaid / gridDim 常量”的一维内核可行（例如 PyTorch 的 `vectorized_elementwise_kernel`）。收益只在百万级 CTA 内核上明显（每次挂起 +2–4 ms），而新饥饿保护已保证它们的活性。结论：通用形态不可行，受限形态暂缓。【分析】
+
+**R2-25（新正确性缺陷：只排空 + Blackwell cluster launch control，已修复）**
+
+- **现象**（v51 / v52，5080）：FP8 rowwise `_scaled_mm`（8192³，非幂等累加链）在只排空下，当同 context 的对端队列同时被挂起时，**360 次挂起中 3 次结果错误**（1 / 60、2 / 150、0 / 150）。
+- **隔离**（v52）：
+  - FP8 从不挂起、只被对端脉冲打（716 次脉冲）：0 / 600；
+  - FP8 不插桩（Level-1）+ 对端：0 / 300；
+  - 只排空、无对端：0 / 300（另有 0 / 120）。
+  - 结论：不是“陷入后返回”的问题（因此与 `setmaxnreg` 无关），而是“部分排空 + 重放”。对端的内核占住 SM，FP8 的部分 CTA 晚启动，才会被排空；没有对端时，持久化 CTA 一次全部启动，从不发生部分排空。
+- **内核特征**（`nvdisasm`，libtorch 的 `sm_120a` cubin；同名 `sm_120` 版本只是 `BPT` + `EXIT` 占位）：CUTLASS `KernelTmaWarpSpecializedCooperativeSm120` / `PingpongSm120`。
+  - `USETMAXREG`：生产者降到 40 个寄存器，消费者升到 232 个；
+  - TMA（`UTMALDG` / `UTMASTG`）与 mbarrier（`SYNCS`）；
+  - **`UGETNEXTWORKID.BROADCAST`**：cluster launch control（`clusterlaunchcontrol.try_cancel`），即动态持久化调度——运行中的 CTA 取消尚未启动的 CTA，接手它的 tile。
+- **机理**（代码 + 推理）：
+  - 恢复波次中，C 状态的 CTA **启动时**才由 Entry Guardian 把自己的状态清零（`replay_state_c`，槽 69–70）。被 CLC 取消的待启动 C 状态 CTA 从未启动，它的状态项一直是 2。
+  - CTA 状态数组按流共享、按 CTA 编号索引；之后只有“挂起时什么都没抢到”的轮次（`ResetControlSync`）才会清它。
+  - 于是同一流上**之后另一个内核**（这里是非幂等的 `mul_` / `add_`）的恢复波次，会把这些编号上**已完成**的 CTA 再跑一遍。
+  - 另外，CLC 内核在重放中也可能取消 A 状态的待启动 CTA、重算已完成的 tile，只有内核幂等时才安全。
+- **修复**：Guardian 扫描到 `UGETNEXTWORKID`（低 12 位 `0x3ca`；在 libtorch 的 sm_120 / sm_120a cubin 中只对应这一条指令）的内核不插桩，路由到 Level-1 边界（新路由 `lv1_clc`；`XSCHED_SM120_CLC_DRAIN=1` 恢复只排空，仅供实验）。对这个持久化内核，只排空本来就没有时延收益（5080：p50 2.66 ms，Level-1 2.32 ms）。调研的约 40 种算子中只有 FP8 rowwise 被改路由；cuDNN 注意力（无 CLC）仍是只排空。
+- **对 R2-01 的更正**：只排空轮次的恢复，代码里走的是 **cmd 6**（`PrepareRestore` 中非 `kEarlyExit` 一律映射为 Mode 5 恢复），而不是 cmd 2。没有 B 状态时两者行为相同（A 退出、C 重跑）；对端脉冲在 cmd 6 下进入恢复入口，因状态不是 B 而走 NO-OP 复查，同样安全。
+- **遗留的通用隐患**：恢复波次结束后不清理未启动 C 状态 CTA 的状态项。除 CLC 外，目前没有已知会让 C 状态 CTA 不启动的路径；可作为防御，在头部内核重放后清零它的状态项（待做）。【实测 + 代码 + 推理】
+
+**R2-26（R2-25 的直接证据：陈旧 CTA 状态项）**
+
+v53（5080）：修复（`lv1_clc`）3 × 150 次挂起 **0 / 450 错**，挂起 p50 2.2 ms（只排空时 2.6 ms）；旧行为（`XSCHED_SM120_CLC_DRAIN=1`）这次 0 / 300，未重现。旧行为累计 3 / 660、修复 0 / 450，统计上不显著（Fisher p ≈ 0.2）。所以改为直接检查不变量：
+
+- 不变量：流空闲（cmd 0、不在恢复波次、流内无在途工作）时，它的 CTA 状态项应全部为零。
+- 新诊断导出 `XSm120DebugStaleCtaStates(stale, scanned, busy_streams)`。
+- `test_mbarrier_drain_rd.py --stale-scan` 在每次挂起 / 恢复并同步后扫描；只要出现陈旧项，测试即失败。
+
+5060 结果（FP8 rowwise 8192³ + 对端，每组 40–60 次挂起）：
+
+| 配置 | 出现陈旧项的运行 | 最多陈旧项 | 结果 |
+|---|---|---|---|
+| `CLC_DRAIN=1`（旧行为），4 组 | 8 / 60、16 / 60、11 / 40、10 / 40 | 2,704 / 66,560 | 1 组 FP8 **40 / 40 错**，1 组对端 **61 / 61 错**，2 组通过 |
+| 默认（修复），5 组 | 0 / 20、0 / 60、0 / 60、0 / 40、0 / 40 | 0 | 全部 0 错 |
+| cuDNN 注意力只排空（无 CLC）+ 对端 | 0 / 60 | 0 | 0 错 |
+| mbar 探针只排空 + Mode 5 混合 + 对端 | 0 / 60 | 0 | 0 错 |
+
+**结论**：
+- 陈旧 C 状态项**只在 CLC 内核走只排空时出现**（约 25% 的运行，一次最多数千项），并伴随结果错误；修复后、以及非 CLC 的只排空与 Mode 5 下都为零。
+- 错误有时是“整个进程全错”（FP8 40 / 40、对端 61 / 61），说明陈旧状态一旦出现，就会在之后的恢复中反复触发。其中对端（另一条流）也出错的传播路径尚未查清。
+- 新增 quick 回归项 `SYN-fp8-clc-peer` 与 `SYN-cudnn-drain-peer`（均带 `--stale-scan`）。
+
+**5080 复核（v54）**：旧行为两组各 100 次挂起，1 / 100 与 7 / 100 的运行出现陈旧项（最多 3,928 个），其中一组 1 / 100 错；修复两组 0 / 200 错、0 陈旧；mbar 混合 + 对端 0 陈旧。新回归项通过，quick 回归 SYN 26 / 26、S1 45 / 45、S4 6 / 6、S7 58 / 58，0 Xid。（汇总里 138 / 140 的 2 项失败就是这两组有意的旧行为对照。）
+
+【实测；跨流传播的机理待定】

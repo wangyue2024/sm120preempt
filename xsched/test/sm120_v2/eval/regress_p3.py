@@ -119,6 +119,12 @@ def plan(args):
             L("SYN-auto-legacy-lv3", 600, f"{nat} $PY $EVAL/test_auto_legacy_p35.py --ref {out_dir}/auto_legacy_ref.json "
                                           f"--write && XSCHED_AUTO_XQUEUE=1 XSCHED_AUTO_XQUEUE_LEVEL=3 $PY "
                                           f"$EVAL/test_auto_legacy_p35.py --ref {out_dir}/auto_legacy_ref.json")
+            # R2-25: drain-only + cluster launch control. FP8 row-wise scaled_mm (CUTLASS sm120, UGETNEXTWORKID) must
+            # take the Level-1 boundary; with a suspended peer queue no run may leave stale CTA state entries.
+            L("SYN-fp8-clc-peer", 900, "$PY $EVAL/test_mbarrier_drain_rd.py --workload fp8-rowwise --kernel-ms 20 "
+                                       "--peer --suspensions 60 --unsuspended 10 --stale-scan")
+            L("SYN-cudnn-drain-peer", 900, "$PY $EVAL/test_mbarrier_drain_rd.py --workload cudnn-sdpa --kernel-ms 15 "
+                                           "--peer --suspensions 60 --unsuspended 10 --stale-scan")
             L("SYN-event-bridge-hazard", 600, "XSCHED_CUDA_ASYNC_EVENT_WAIT=2 $PY $EVAL/test_event_bridge_p35.py --level 3 --iters 10 --expect-fail")
             L("SYN-stress-trim", 900, f"{M5} XSCHED_SM120_ARENA_TRIM_MIN_MB=1 GRID_MULT=8 CHAIN=6 GAP_US=1000 TARGET_MS=4 $OUT/test_convbar_p3 all 3 10")
         elif g == "acc":

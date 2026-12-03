@@ -58,6 +58,7 @@ enum Sm120RouteStat : int {
     kRouteStarvationLv1,    // OBS-23: suspension that waited at the Level-1 boundary (starvation guard)
     kRouteLv1NameFilter,    // 2026-12: kernel name matches XSCHED_SM120_LV1_KERNELS -> Level-1 boundary
     kRouteLv3DrainOnly,     // round 2 P1-a: hardware mbarrier / TMA kernel, drain-only Level-3 (XSCHED_SM120_MBARRIER_DRAIN)
+    kRouteLv1Clc,           // round 2 (R2-25): cluster launch control (UGETNEXTWORKID) kernel -> Level-1 boundary
     kRouteStatCount,
 };
 std::atomic<uint64_t> g_sm120_route_stats[kRouteStatCount] = {};
@@ -97,7 +98,7 @@ inline void CountRoute(Sm120RouteStat s)
 /// @brief Read (and optionally reset) SM120 adaptive-router counters.
 /// @param out   array of at least `n` uint64: [lv3_killable, lv1_mbarrier, lv1_cooperative,
 ///              lv1_cluster, lv1_graph, lv1_uninstrumentable, lv1_short_cta, lv1_glb_sched, rf_full,
-///              lv1_rf_full, lv1_no_engine, starvation_lv1, lv1_name, lv3_drain]
+///              lv1_rf_full, lv1_no_engine, starvation_lv1, lv1_name, lv3_drain, lv1_clc]
 /// @param n     number of entries to copy (clamped to the number of counters)
 /// @param reset non-zero to atomically reset the copied counters to zero
 /// @return number of entries written
@@ -706,6 +707,19 @@ void CudaQueueLv3Trap::OnHwCommandSubmit(std::shared_ptr<preempt::HwCommand> hw_
             // but drain-only: a suspension lets its running CTAs finish and drains the ones that have not
             // started at the Entry Guardian (cmd 3; the handler NO-OPs such warps), instead of waiting for
             // the whole kernel at the Level-1 boundary. Restore = Mode 1 replay of the drained CTAs.
+            // R2-25: cluster-launch-control kernels (dynamic persistent schedulers, e.g. CUTLASS sm120 FP8 GEMMs)
+            // are never partially drained: they stay uninstrumented and take the Level-1 boundary.
+            if (rec != nullptr && rec->has_clc && rec->ep_inst == rec->ep_orig) {
+                CountRoute(kRouteLv1Clc);
+                kernel->killable = false;
+                kernel->ClearProps(kCommandPropertyDeactivatable);
+                static bool warned_clc = false;
+                if (!warned_clc) {
+                    warned_clc = true;
+                    XWARN("SM120 cluster launch control (UGETNEXTWORKID) kernel detected, routing to level-1 boundary");
+                }
+                return;
+            }
             if (rec != nullptr && rec->has_hw_mbarrier && MbarrierDrainEnabled()) {
                 CountRoute(kRouteLv3DrainOnly);
                 kernel->killable = true;

@@ -111,6 +111,23 @@ bool BinaryHasHwMbarrier(const uint8_t *bin, size_t bytes)
     return false;
 }
 
+// Round 2 (R2-25): Blackwell cluster launch control. UGETNEXTWORKID (clusterlaunchcontrol.try_cancel) lets a
+// running CTA cancel the launch of a pending CTA and process its work, so which CTA computes a tile depends on
+// run-time decisions, not on blockIdx. Partial drain + replay is unsafe for such kernels: a pending State C CTA
+// cancelled during the replay never runs the Entry Guardian, so its state entry is never cleared and a later
+// replay of another (non-idempotent) kernel on the stream re-runs that CTA id; and replaying CTAs may recompute
+// tiles of completed ones. Opcode: low 12 bits 0x3ca (sm_120a, checked against libtorch_cuda's sm_120 cubins).
+bool BinaryHasClusterLaunchControl(const uint8_t *bin, size_t bytes)
+{
+    if (!bin || bytes < 16) return false;
+    for (size_t i = 0; i + 16 <= bytes; i += 16) {
+        uint64_t w0 = 0;
+        memcpy(&w0, bin + i, sizeof(w0));
+        if ((w0 & 0xfffU) == 0x3caU) return true;
+    }
+    return false;
+}
+
 std::vector<sass::Ins> BuildEntryGuardian()
 {
     using namespace sass;
@@ -460,7 +477,10 @@ const Sm120KernelRecord *Sm120GuardianRegistry::EnsureInstrumented(CUfunction fu
     // router then makes it drain-only (cmd 3: never trapped / evicted). Otherwise it stays uninstrumented
     // and takes the Level-1 boundary.
     static const bool mbar_drain = GetEnvOption("XSCHED_SM120_MBARRIER_DRAIN", true);   // default on (round 2 P1-a)
-    if (has_mbar && !mbar_drain) {
+    // R2-25: cluster-launch-control kernels stay uninstrumented (Level-1 boundary) unless XSCHED_SM120_CLC_DRAIN=1.
+    static const bool clc_drain = GetEnvOption("XSCHED_SM120_CLC_DRAIN", false);
+    const bool has_clc = BinaryHasClusterLaunchControl(static_cast<const uint8_t *>(orig_bin), orig_bin_sz);
+    if ((has_mbar && !mbar_drain) || (has_clc && !clc_drain)) {
         Sm120KernelRecord rec;
         rec.func              = func;
         rec.ep_orig           = ep_orig;
@@ -470,10 +490,12 @@ const Sm120KernelRecord *Sm120GuardianRegistry::EnsureInstrumented(CUfunction fu
         rec.raw_num_regs      = raw_regs;
         rec.clamped_regs      = raw_regs;
         rec.static_smem_bytes = static_smem;
-        rec.has_hw_mbarrier   = true;
+        rec.has_hw_mbarrier   = has_mbar;
+        rec.has_clc           = has_clc;
         auto [ins_it, inserted] = records_.emplace(func, rec);
         (void)inserted;
-        XINFO("sm120_guardian: detected SM120 SYNCS/mbarrier in func=%p (regs=%d static_smem=%d) -> safe level-1 boundary",
+        XINFO("sm120_guardian: detected SM120 %s in func=%p (regs=%d static_smem=%d) -> safe level-1 boundary",
+              has_clc ? "cluster launch control (UGETNEXTWORKID)" : "SYNCS/mbarrier",
               static_cast<void *>(func), raw_regs, static_smem);
         return &ins_it->second;
     }

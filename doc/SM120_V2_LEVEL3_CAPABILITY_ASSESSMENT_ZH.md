@@ -150,7 +150,7 @@ DEF-38 发生在**同一进程**内（一个上下文、没有时间片切换）
 |---|---|---|---|---|
 | 协作启动（`grid.sync`） | 网格内所有 CTA 必须同时驻留；部分驱逐后剩余 CTA 在网格屏障上等不到 | Level-1 边界 | Suite 7、vLLM：0 | 少数算法（全局同步的规约 / 求解器）使用 |
 | 线程块 Cluster + DSMEM（DEF-19） | Cluster 屏障相位、DSMEM 映射不在 Trap 帧中；单波实验模式 5080 上偶发 1–2 个 CTA 错误 | Level-1 边界 | 0 | sm_90+ 的高性能 GEMM / 注意力内核会用 |
-| 硬件 mbarrier（`SYNCS`，TMA 流水线） | mbarrier 是带硬件语义的共享内存对象（事务计数、相位），无法保存后在另一次发射中重建 | **2026-12-03 起只排空**（`cmd = 3`：没开始的 CTA 在 Guardian 处退出，运行中的跑完；挂起时延 = 运行中 CTA 的剩余时间）；`XSCHED_SM120_MBARRIER_DRAIN=0` 恢复 Level-1 边界 | cuDNN 融合注意力前向（本栈唯一实测到的此类内核） | CUTLASS 3.x、FlashAttention-3/4 等基于 TMA + warp 专用化的内核普遍使用；只排空已覆盖其“新 CTA 不再开始”这一半，cuDNN 注意力挂起 9.4 → 0.36 ms |
+| 硬件 mbarrier（`SYNCS`，TMA 流水线） | mbarrier 是带硬件语义的共享内存对象（事务计数、相位），无法保存后在另一次发射中重建 | **2026-12-03 起只排空**（`cmd = 3`：没开始的 CTA 在 Guardian 处退出，运行中的跑完；挂起时延 = 运行中 CTA 的剩余时间）；`XSCHED_SM120_MBARRIER_DRAIN=0` 恢复 Level-1 边界 | cuDNN 融合注意力前向（只排空）；FP8 rowwise `_scaled_mm`（CUTLASS sm120，用 cluster launch control 的动态持久化内核：不能部分排空，走 Level-1 边界，R2-25） | CUTLASS 3.x、FlashAttention-3/4 等基于 TMA + warp 专用化的内核普遍使用；只排空已覆盖其“新 CTA 不再开始”这一半，cuDNN 注意力挂起 9.4 → 0.36 ms |
 | 不可展平的 CUDA Graph | 整图在驱动内部发射，无法逐内核插桩；且图内核在发射时继承函数的参数窗口（DEF-32） | 默认展平为逐内核提交（DEF-09）；含主机节点、条件节点、`extra` 参数等的图保持整图 → Level-1 边界 | vLLM 7B：155/155 图展平 | 展平 CPU 代价：0.5B decode 吞吐 −36%，7B −20%，prefill −10–16%（OBS-17） |
 | 寄存器文件满（DEF-34） | 见 §3 | 统计；可选 Level-1 | vLLM 7B-AWQ 19% | 视库的调优策略 |
 | 插桩失败 | 二进制无法安全改写 | Level-1 边界 | 0 | — |

@@ -2792,6 +2792,35 @@ void Sm120TrapEngine::AddMemUsage(size_t *ctrl, size_t *arena, size_t *retired, 
     }
 }
 
+void Sm120TrapEngine::DebugStaleCtaStates(uint64_t *stale, uint64_t *scanned, uint64_t *busy_streams)
+{
+    std::lock_guard<std::mutex> lk(streams_mu_);
+    for (Sm120StreamContext *st : streams_) {
+        if (!st->DebugStaleCtaStates(stale, scanned) && busy_streams) ++*busy_streams;
+    }
+}
+
+bool Sm120StreamContext::DebugStaleCtaStates(uint64_t *stale, uint64_t *scanned)
+{
+    uint32_t count = 0;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (ctrl_dev_ == 0 || last_stream_ == nullptr) return true;
+        if (Driver::StreamQuery(last_stream_) != CUDA_SUCCESS) return false;
+        Sm120ControlHeader hdr{};
+        ScopedCudaCtx guard(ctx_);
+        if (!ReadHeaderLocked(&hdr) || hdr.cmd != 0 || hdr.is_restore_wave != 0) return false;
+        count = static_cast<uint32_t>(std::min(dirty_ctas_, ctrl_cta_cap_));
+    }
+    std::vector<Sm120CtaEntry> e;
+    if (!ReadCtaEntries(e, count)) return false;
+    for (const auto &x : e) {
+        if (x.state != 0 || x.entry_dec != 0) ++*stale;
+    }
+    *scanned += e.size();
+    return true;
+}
+
 uint64_t Sm120StreamContext::LaunchSeq() const
 {
     std::lock_guard<std::mutex> lock(mu_);
@@ -3912,6 +3941,22 @@ extern "C" __attribute__((visibility("default"))) void XSm120MemStats(uint64_t *
     if (arena) *arena = a;
     if (retired) *retired = r;
     if (streams) *streams = n;
+}
+
+// R2-25 diagnostics: CTA state entries left non-zero on idle Level-3 streams (should be 0).
+extern "C" __attribute__((visibility("default"))) void XSm120DebugStaleCtaStates(uint64_t *stale, uint64_t *scanned,
+                                                                                 uint64_t *busy_streams)
+{
+    uint64_t st = 0, sc = 0, busy = 0;
+    std::vector<std::shared_ptr<xsched::cuda::sm120::Sm120TrapEngine>> engines;
+    {
+        std::lock_guard<std::mutex> lock(xsched::cuda::sm120::EngineMapMutex());
+        for (auto &kv : xsched::cuda::sm120::EngineMap()) engines.push_back(kv.second);
+    }
+    for (auto &e : engines) e->DebugStaleCtaStates(&st, &sc, &busy);
+    if (stale) *stale = st;
+    if (scanned) *scanned = sc;
+    if (busy_streams) *busy_streams = busy;
 }
 
 extern "C" __attribute__((visibility("default"))) void XSm120HeartbeatStats(uint64_t *gates, uint64_t *timeouts)
