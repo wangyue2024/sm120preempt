@@ -277,10 +277,11 @@ HP 达到独占延迟，LP 保留约 90% 吞吐，Level-3 尾延迟明显好于 
 | 协作启动（`grid.sync`，DEF-04）              | 全网格 CTA 必须同时驻留，部分驱逐后剩余 CTA 在网格屏障上死锁          | 0                    | 少数全局同步算法                                          |
 | 线程块 Cluster + DSMEM（DEF-19）               | 集群屏障相位、DSMEM 映射不在 Trap 帧中                                | 0                    | sm_90+ 高性能 GEMM / 注意力                               |
 | 硬件 mbarrier（`SYNCS`，TMA 流水线，DEF-02） | mbarrier 是带硬件语义的共享内存对象（相位、事务计数），无法保存后重建。**2026-12-03 起改为只排空**：新 CTA 在 Guardian 处退出、运行中的跑完 | cuDNN 融合注意力前向 | 挂起时延从整个内核降到运行中 CTA 的剩余时间（cuDNN 注意力 9.4 → 0.36 ms）；CUTLASS 3.x、FlashAttention-3/4 将更常见 |
+| Blackwell cluster launch control（`UGETNEXTWORKID`，第二轮 R2-25） | 动态持久化调度：运行中的 CTA 取消待启动 CTA 并接手其工作，部分排空 + 逐 CTA 重放会出错（5080 3 / 360），并可能导致持久性的上下文级损坏（R2-28） | FP8 rowwise `_scaled_mm`（CUTLASS sm120） | 默认不插桩、走内核边界（路由 `lv1_clc`），修复后 0 / 650 错 |
 | 不可展平的 CUDA Graph（DEF-09）                | 整图在驱动内部发射，无法逐内核插桩                                    | 见 C6                | —                                                        |
 | 寄存器文件满（DEF-34）                         | 见 C2                                                                 | 7B-AWQ 19%           | —                                                        |
 
-当前 PyTorch 2.11 / vLLM 0.34 / sm_120 栈上前几类几乎不出现（Suite 7：148/148 次调用 Trap 托管；vLLM 3B：97.7%）。但新一代内核库向 TMA + mbarrier + Cluster 迁移是明确方向，届时对这类内核只能在内核边界挂起，最坏延迟等于内核长度。
+当前 PyTorch 2.11 / vLLM 0.34 / sm_120 栈上前几类几乎不出现（Suite 7：148/148 次调用 Trap 托管；vLLM 3B：97.7%）。第二轮调研约 40 种算子（各 dtype / 形状 GEMM、FP8、int8、三种注意力后端、归约、卷积、`torch.compile`）：没有任何一个使用 cluster；用到 TMA 的只有 cuDNN 注意力（只排空）与 FP8 rowwise（走内核边界）（R2-23）。但新一代内核库向 TMA + mbarrier + Cluster 迁移是明确方向，届时对这类内核只能在内核边界挂起，最坏延迟等于内核长度。
 
 > [`doc/SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md`](doc/SM120_V2_LEVEL3_CAPABILITY_ASSESSMENT_ZH.md) §4。
 
