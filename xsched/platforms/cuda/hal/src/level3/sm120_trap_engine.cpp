@@ -717,7 +717,11 @@ bool Sm120TrapEngine::LoadHelperModule()
         "    mov.u64 %rd5, %globaltimer;\n"
         "HLOOP:\n"
         "    ld.volatile.global.u32 %r2, [%rd1];\n"
-        "    setp.ge.u32 %p0, %r2, %r1;\n"
+        // R2-36: wraparound-safe "flag has reached token": (int32)(flag - token) >= 0. A plain unsigned
+        // compare made every hold exit at once after 2^32 pulses (token wrapped, flag still large), which
+        // silently disabled the hold and its heartbeat (K-82 gate -> timeout fallback on every pulse).
+        "    sub.u32 %r3, %r2, %r1;\n"
+        "    setp.ge.s32 %p0, %r3, 0;\n"
         "    @%p0 bra HDONE;\n"
         "    add.u64 %rd3, %rd3, 1;\n"
         "    @%p2 st.volatile.global.u64 [%rd1+8], %rd3;\n"
@@ -2327,8 +2331,15 @@ uint32_t Sm120TrapEngine::BeginPulseHold()
         }
         hold_flag_host_ = static_cast<volatile uint32_t *>(h);
         *hold_flag_host_ = 0;
+        // R2-36 test knob: start the token (and flag) just below 2^32 to exercise the wraparound quickly.
+        int64_t start = 0;
+        if (GetEnvInt64("XSCHED_SM120_TEST_HOLD_TOKEN_START", start) && start > 0) {
+            hold_token_ = static_cast<uint32_t>(start);
+            *hold_flag_host_ = static_cast<uint32_t>(start);
+        }
     }
     uint32_t token = ++hold_token_;
+    if (token == 0) token = ++hold_token_;   // R2-36: 0 means "no hold" to the callers
     static const uint64_t max_ns = [] {
         int64_t v = 20000;
         GetEnvInt64("XSCHED_SM120_HOLD_MAX_US", v);
