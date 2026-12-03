@@ -95,9 +95,17 @@ def main():
         pulses = int(f())
     except Exception:
         pulses = -1
+    starved = -1
+    try:                                         # round 2: progress-aware starvation guard fallbacks
+        f = ctypes.CDLL("libhalcuda.so").XSm120StarvationFallbacks
+        f.restype = ctypes.c_uint64
+        starved = int(f())
+    except Exception:
+        pass
     ok = native_ok and bb == 0 and bc == 0
     print(f"[LV3-DRIVER-KERNELS lv{a.level} ops={a.ops}] {'PASS' if ok else 'FAIL'} | iters {a.iters} x {a.mib} MiB memset+copy | "
-          f"wrong bytes memset {bb} copy {bc} | suspensions {n_pre[0]} pulses {pulses} | wall {wall:.2f}s | "
+          f"wrong bytes memset {bb} copy {bc} | suspensions {n_pre[0]} pulses {pulses} starvation fallbacks {starved} | "
+          f"wall {wall:.2f}s | "
           f"native ok {native_ok}", flush=True)
     return 0 if ok else 1
 

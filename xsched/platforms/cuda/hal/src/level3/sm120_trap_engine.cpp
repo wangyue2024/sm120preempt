@@ -2099,6 +2099,7 @@ static std::atomic<uint64_t> g_fence_settles{0};   // pulses delayed by the fenc
 static std::atomic<uint64_t> g_fence_resettles{0}; // re-check fence found the context switched out again (K-80)
 static std::atomic<uint64_t> g_hb_gates{0};        // pulses released by the heartbeat streak (K-82)
 static std::atomic<uint64_t> g_hb_timeouts{0};
+static std::atomic<uint64_t> g_starvation_fallbacks{0};   // round 2: head-kernel age starvation guard fallbacks
 static std::atomic<uint64_t> g_switched_skips{0};  // round 2 P1-b: pulses skipped by XSCHED_SM120_SWITCHED_DRAIN     // heartbeat streak not seen in time -> fence fallback
 static std::atomic<uint64_t> g_arena_maps{0};      // N2: lazy arena backing commits
 
@@ -3105,6 +3106,49 @@ void Sm120StreamContext::WarnPulseFailed()
     }
 }
 
+// Round 2: head-kernel age starvation guard (replaces OBS-23's count of suspensions with the same
+// last-launched kernel). The old count could not tell a starving kernel from one that makes progress
+// behind a deep in-flight queue: with 8 queued 40 ms kernels, every 9th suspension waited at the Level-1
+// boundary for all of them (p99 0.3-0.5 s), although Mode 5 preserves the progress of evicted CTAs.
+// Called with the header as read at arming, i.e. the state left by the previous round and its restore.
+// The device head kernel is active_kernel_idx while a restore command is set; the post-restore clear
+// (after the head kernel's relaunch completes) zeroes both, so "same head kernel" means it has not
+// completed since it was first preempted. When the same head kernel has been preempted for at least
+// XSCHED_SM120_STARVATION_LIMIT (default 8, 0 = off) suspensions spanning XSCHED_SM120_STARVATION_MS
+// (default 200), this suspension waits at the Level-1 boundary (nothing is armed) and the kernel completes:
+// a preempted kernel is delayed by at most about that time, whatever its CTA-level progress (K-109: under
+// time slicing with another context, a 4096^3 GEMM preempted every ~2 ms completed 14 iterations in 10 s
+// although CTAs kept completing). Caller holds mu_.
+bool Sm120StreamContext::StarvedLocked(const Sm120ControlHeader &hdr)
+{
+    static const int64_t limit = [] {
+        int64_t v = 8;
+        GetEnvInt64("XSCHED_SM120_STARVATION_LIMIT", v);
+        return v;
+    }();
+    static const int64_t min_us = [] {
+        int64_t v = 200;
+        GetEnvInt64("XSCHED_SM120_STARVATION_MS", v);
+        return v * 1000;
+    }();
+    static const bool legacy = GetEnvOption("XSCHED_SM120_STARVATION_LEGACY", false);
+    if (limit <= 0 || legacy) return false;
+    const bool in_restore = (hdr.cmd == kCmdMode5Restore || hdr.cmd == kCmdMode1Replay);
+    const int64_t now = NowUs();
+    if (!in_restore || hdr.active_kernel_idx == 0 || hdr.active_kernel_idx != starve_kernel_) {
+        starve_kernel_ = in_restore ? hdr.active_kernel_idx : 0;   // first preemption of this head kernel
+        starve_since_us_ = now;
+        starve_rounds_ = 0;
+        return false;
+    }
+    if (++starve_rounds_ < limit || now - starve_since_us_ < min_us) return false;
+    starve_kernel_ = 0;
+    starve_rounds_ = 0;
+    g_starvation_fallbacks.fetch_add(1, std::memory_order_relaxed);
+    starved_.store(true, std::memory_order_relaxed);
+    return true;
+}
+
 // D3 (2026-12): first part of PreemptStream - everything up to the pulse. Caller holds mu_ (and, with
 // the context pulse gate, the engine pulse mutex + host pulse lock, with no other restore in flight).
 // Returns false if no pulse may / needs to be fired for this stream.
@@ -3133,6 +3177,7 @@ bool Sm120StreamContext::ArmPreemptLocked(Sm120PreemptMode mode)
 
     Sm120ControlHeader hdr{};
     if (!ReadHeaderLocked(&hdr)) return false;
+    if (StarvedLocked(hdr)) return false;   // round 2: Level-1 boundary for this suspension (nothing armed)
     SetStage(32);   // A4: wait for a prior Mode 5 restore (if any)
 
     // If a prior Mode 5 restore is in flight, wait until all State B CTAs self-trapped & restored,
@@ -3803,6 +3848,12 @@ extern "C" __attribute__((visibility("default"))) void XSm120EvictStats(uint64_t
 extern "C" __attribute__((visibility("default"))) uint64_t XSm120DrainOnlyRounds()
 {
     return xsched::cuda::sm120::g_drain_rounds.load();
+}
+
+/// Round 2: suspensions that fell back to the Level-1 boundary (head-kernel age starvation guard).
+extern "C" __attribute__((visibility("default"))) uint64_t XSm120StarvationFallbacks()
+{
+    return xsched::cuda::sm120::g_starvation_fallbacks.load();
 }
 
 /// Round 2 P2-a: idle lazy-arena backing releases.

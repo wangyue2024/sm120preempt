@@ -48,6 +48,9 @@ protected:
     std::shared_ptr<preempt::HwCommand> last_kernel_ = nullptr;
     CUevent drain_event_ = nullptr;   // round 2 P1-a: recorded after each drain-only kernel launch
     bool DrainOnlyInFlight() const;
+    CUevent head_event_ = nullptr;    // round 2: recorded after the restored head kernel (+ post-restore clear)
+    void RecordHeadEvent();
+    bool WaitHeadEvent(int64_t timeout_us) const;
     bool relaunched_ = false;   // Reactivate relaunched a kernel this round
 };
 

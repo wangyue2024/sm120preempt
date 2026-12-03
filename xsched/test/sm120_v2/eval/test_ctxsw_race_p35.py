@@ -239,6 +239,18 @@ def role_lp(a):
                                      "susp_us_p99": lat[int(len(lat) * 0.99)] if lat else None,
                                      "noop_rc": noop_rc}), flush=True)
     print("LP_STAGES " + json.dumps(stage_stats()), flush=True)
+    try:                                   # round 2: Mode 5 evictions vs Guardian drains (XSCHED_SM120_EVICT_STATS=1)
+        ev = ctypes.CDLL("libhalcuda.so").XSm120EvictStats
+        vals = [ctypes.c_uint64(0) for _ in range(5)]
+        ev(*[ctypes.byref(x) for x in vals])
+        print("LP_EVICT " + json.dumps({"rounds": vals[0].value, "rounds_with_evictions": vals[4].value,
+                                        "ctas_evicted": vals[1].value, "ctas_drained": vals[2].value,
+                                        "mode1": vals[3].value,
+                                        "starvation_fallbacks": int(ctypes.CDLL("libhalcuda.so").XSm120StarvationFallbacks())
+                                        if hasattr(ctypes.CDLL("libhalcuda.so"), "XSm120StarvationFallbacks") else -1}),
+              flush=True)
+    except (OSError, AttributeError):
+        pass
     xs.destroy(hwq, xq)
 
 
@@ -420,6 +432,9 @@ def main():
     st = next((l for l in lines if l.startswith("LP_STAGES")), None)
     if st:
         print("  stages: " + st[10:], flush=True)
+    evl = next((l for l in lines if l.startswith("LP_EVICT")), None)
+    if evl:
+        print("  evict: " + evl[9:], flush=True)
     for l in new[:4]:
         print("  xid: " + l.split("NVRM: ", 1)[-1][:200], flush=True)
     for l in errs:

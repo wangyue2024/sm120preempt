@@ -552,7 +552,10 @@ BAR0 脉冲在**发出时驻留在 GPU 上的上下文**中生效。没有 MPS �
 | `XSCHED_SM120_FOREIGN_CTX` | 未设置 = `fence`（2026-12-03 起；原 `block`） | DEF-40：`fence` = 外来**计算**进程存在时依靠驻留栅栏 + 心跳门控继续发脉冲，外来图形进程与同一 MPS 服务器的非 XSched 客户端仍扣住脉冲；`block` = 有任何外来上下文就不发脉冲（挂起退化为 Level-1）；`allow` = 放行（含图形进程） |
 | `XSCHED_SM120_FOREIGN_POLL_MS` | 100 | DEF-40：NVML 进程列表轮询间隔 |
 | `XSCHED_SM120_FOREIGN_SYNC_CHECK` | 未设置：`fence` 下 0（MPS 客户端仍为 1），其他模式 1 | DEF-40：发脉冲前同步查询 GPU 进程列表；0 = 只用轮询状态；显式设置时以其为准 |
-| `XSCHED_SM120_STARVATION_LIMIT` | 8 | OBS-23：同一内核连续这么多次挂起时仍在执行，则下一次挂起在 Level-1 边界等它完成（0 = 关闭） |
+| `XSCHED_SM120_STARVATION_LIMIT` | 8 | OBS-23 饥饿保护（第二轮改义）：同一**设备端头部内核**（`active_kernel_idx`）至少这么多次挂起、且至少 `XSCHED_SM120_STARVATION_MS` 仍未完成，则这次挂起不抢占，先等头部内核跑完再抢占其余在途工作（0 = 关闭） |
+| `XSCHED_SM120_STARVATION_MS` | 200（第二轮） | 饥饿保护的时长下限（HP 每 T ms 最多等一次头部内核的剩余部分；LP 每约 T ms 至少完成一个内核） |
+| `XSCHED_SM120_STARVATION_HEAD_WAIT_MS` | 2000（第二轮） | 触发时等头部内核的上限；0 = 等全部在途 |
+| `XSCHED_SM120_STARVATION_LEGACY` | 0（第二轮） | 1 = 旧行为：挂起时最后提交的内核连续 8 次相同 → 在 Level-1 边界等全部在途 |
 | `XSCHED_SM120_RECOVERY_STALL_US` / `XSCHED_SM120_TEST_EXTRA_PULSES` | 15000 / — | 测试用：恢复脉冲的停滞阈值；`k,us` 在驱逐 / 排空进行中额外发 k 个脉冲 |
 | `XSCHED_SM120_LV3_PEERS` | `block` | DEF-41：GPU 上有另一个运行 Level-2/3 内核的进程时不发脉冲；`allow` = 放行（11-27 时两个 Level-3 进程同时运行会出现 Xid 109；2026-12 修复挂起路径后，两个 vLLM Level-3 进程 `allow` 0 / 1,787 批、0 Xid，K-101 / K-104） |
 | `XSCHED_SM120_TENANT_HANDLER` | 1 | DEF-40：任何级别的 XQueue 都为其上下文安装 Trap 处理程序并登记为租户 |

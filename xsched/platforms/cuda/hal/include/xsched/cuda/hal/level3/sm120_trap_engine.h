@@ -294,6 +294,9 @@ public:
     void MemUsage(size_t *ctrl, size_t *arena, size_t *retired) const;
     /// DEF-41: the queue was found idle while suspended (nothing of it on the GPU).
     void NoteQuiescent();
+    /// Round 2: true once after a suspension fell back to the Level-1 boundary because the device head
+    /// kernel stayed unfinished for XSCHED_SM120_STARVATION_LIMIT suspensions and XSCHED_SM120_STARVATION_MS.
+    bool TakeStarvationFallback() { return starved_.exchange(false); }
     /// Diagnostics (DumpStreams): host-side stage of the trap operation in progress, 0 = none.
     int Stage(int64_t *since_us) const;
     void DiagDump(int idx) const;
@@ -335,6 +338,12 @@ private:
     bool arena_lazy_ = false;                // N2: VMM-reserved arena, physical backing at arm time
     bool drain_only_round_ = false;          // round 2 P1-a: the armed suspension is drain-only (no pulse)
     std::atomic<int64_t> last_arm_us_{0};    // round 2 P2-a: last armed (non drain-only) suspension
+    // Round 2 head-kernel age starvation guard (replaces the queue's last-launched-kernel count, OBS-23).
+    uint64_t starve_kernel_ = 0;              // device head kernel (active_kernel_idx) being tracked
+    int64_t starve_rounds_ = 0;               // further suspensions that found it still unfinished
+    int64_t starve_since_us_ = 0;             // when it was first found preempted
+    std::atomic<bool> starved_{false};
+    bool StarvedLocked(const Sm120ControlHeader &hdr);
     size_t arena_need_ = 0;                  // N2: largest arena requirement to back
     size_t arena_mapped_ = 0;                // N2: physically backed bytes from arena_dev_
     std::vector<std::pair<CUmemGenericAllocationHandle, size_t>> arena_chunks_;

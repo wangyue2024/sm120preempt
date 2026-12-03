@@ -18,6 +18,9 @@
 | P1-b 多租户 | 切出即只排空：脉冲 −82 – −100%、时延不变；vLLM 默认 / 外来忙 / 两个 Level-3 / MPS 全部逐位正确；默认开 |
 | P2-a arena 显存 | 空闲释放已实现（`XSCHED_SM120_ARENA_IDLE_RELEASE_MS`，默认 2000）；vLLM 中 arena 是工作集；共享 arena 暂缓 |
 | P2-b 浸泡与大样本 | 两卡浸泡合计约 120 万次挂起 0 错、0 Xid；单租户挂起 p50 137–142 µs（R2-08、R2-13 – R2-15） |
+| P3-a 切回后驱逐机理 | 驻留性问题，不是硬件不可驱逐（R2-18） |
+| P3-b 饥饿保护 | 按头部内核年龄判定 + 只等头部内核：繁忙对端 p99 538 → 31 ms、K-109 p99 27 → 2.9 ms，LP 活性有保证（R2-19） |
+| P3-c 长 CTA 尾延迟 | 已知局限（R2-20） |
 | P2-c Cluster 级排空 | 分析：需要 cluster 共识的 Guardian，暂缓 |
 | P2-d 极大网格 | 维持 F 阶段结论，暂缓 |
 
@@ -28,10 +31,13 @@
 | `XSCHED_SM120_MBARRIER_DRAIN` | 1 | 硬件 mbarrier / TMA 内核只排空；0 = Level-1 边界 |
 | `XSCHED_SM120_SWITCHED_DRAIN` | 1 | 挂起开始时本 context 不驻留就不发脉冲；0 = 心跳门控后发脉冲 |
 | `XSCHED_SM120_ARENA_IDLE_RELEASE_MS` | 2000 | 流在此时长内未被武装挂起且不持有驱逐现场时释放 arena 物理内存；0 = 关闭 |
+| `XSCHED_SM120_STARVATION_MS` | 200 | 饥饿保护：同一设备端头部内核 ≥ `XSCHED_SM120_STARVATION_LIMIT`（8）次挂起且 ≥ 此时长未完成才触发 |
+| `XSCHED_SM120_STARVATION_HEAD_WAIT_MS` | 2000 | 触发时只等头部内核完成的上限；0 = 等全部在途（旧式） |
+| `XSCHED_SM120_STARVATION_LEGACY` | 0 | 1 = 旧 OBS-23 保护 |
 
 ## 新增工具
 
 - `xsched/test/sm120_v2/eval/kernels/mbarprobe.cu`：mbarrier + TMA bulk-copy 非幂等多波内核。
 - `xsched/test/sm120_v2/eval/test_mbarrier_drain_rd.py`：只排空正确性与挂起时延（`--peer` 他人脉冲、`--mixed` 混合流、`--workload cudnn-sdpa`）。
 - `xsched/test/sm120_v2/eval/test_arena_idle_release_rd.py`：空闲释放与重新提交后的驱逐正确性。
-- libhalcuda 导出：`XSm120DrainOnlyRounds`、`XSm120SwitchedSkips`、`XSm120ArenaIdleReleases`；路由统计新增 `lv3_drain`（第 14 项）。
+- libhalcuda 导出：`XSm120DrainOnlyRounds`、`XSm120SwitchedSkips`、`XSm120ArenaIdleReleases`、`XSm120StarvationFallbacks`；路由统计新增 `lv3_drain`（第 14 项）。

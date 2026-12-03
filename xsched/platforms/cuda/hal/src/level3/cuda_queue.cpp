@@ -1,4 +1,6 @@
 #include <atomic>
+#include <chrono>
+#include <thread>
 #include <cstdlib>
 #include <mutex>
 #include <string>
@@ -168,6 +170,29 @@ bool CudaQueueLv3Trap::DrainOnlyInFlight() const
     return drain_event_ != nullptr && Driver::EventQuery(drain_event_) == CUDA_ERROR_NOT_READY;
 }
 
+// Round 2 starvation guard: record an event right after the head kernel relaunched by a restore and its
+// post-restore clear, so a starvation fallback can wait for that kernel only.
+void CudaQueueLv3Trap::RecordHeadEvent()
+{
+    if (head_event_ == nullptr) Driver::EventCreate(&head_event_, CU_EVENT_DISABLE_TIMING);
+    if (head_event_ != nullptr) Driver::EventRecord(head_event_, kStream);
+}
+
+// False if there is no such event or the head kernel is not done within timeout_us.
+bool CudaQueueLv3Trap::WaitHeadEvent(int64_t timeout_us) const
+{
+    if (head_event_ == nullptr) return false;
+    const auto t0 = std::chrono::steady_clock::now();
+    while (Driver::EventQuery(head_event_) == CUDA_ERROR_NOT_READY) {
+        if (std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count() >=
+            timeout_us) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::microseconds(50));
+    }
+    return true;
+}
+
 static bool MbarrierDrainEnabled()
 {
     static const bool on = GetEnvOption("XSCHED_SM120_MBARRIER_DRAIN", true);   // default on (round 2 P1-a)
@@ -331,8 +356,10 @@ void CudaQueueLv3Trap::Deactivate()
             }
             last_preempt_mode_ = (cur_k->drain_only || DrainOnlyInFlight()) ? sm120::Sm120PreemptMode::kDrainOnly
                                                                             : sm120::Sm120PreemptMode::kEarlyExit;
+            (void)sm120_stream_->TakeStarvationFallback();
             if (!sm120::batch::Defer(sm120_stream_.get(), last_preempt_mode_)) {   // D3
                 sm120_stream_->PreemptStream(last_preempt_mode_);
+                if (sm120_stream_->TakeStarvationFallback()) CountRoute(kRouteStarvationLv1);   // Level-1 wait
             }
         }
         return;
@@ -375,10 +402,14 @@ void CudaQueueLv3Trap::Interrupt()
         // buffers, suspension every ~0.4 ms: no progress in 120 s). After XSCHED_SM120_STARVATION_LIMIT
         // (default 8) consecutive suspensions with the same last kernel in flight, one suspension waits
         // at the Level-1 boundary instead, so the kernel completes.
+        // Round 2: the default guard lives in the trap engine (StarvedLocked: the same device head kernel
+        // unfinished for 8 suspensions and 200 ms; the fallback below waits for that kernel only). This
+        // count of suspensions with the same last-launched kernel is kept as XSCHED_SM120_STARVATION_LEGACY=1.
+        static const bool legacy = GetEnvOption("XSCHED_SM120_STARVATION_LEGACY", false);
         static const int64_t starve_limit = [] {
             int64_t v = 8;
             GetEnvInt64("XSCHED_SM120_STARVATION_LIMIT", v);
-            return v;
+            return legacy ? v : 0;
         }();
         const int64_t idx = cur->GetIdx();
         if (idx == starve_idx_) {
@@ -395,8 +426,23 @@ void CudaQueueLv3Trap::Interrupt()
         last_preempt_mode_ = DrainOnlyInFlight() ? sm120::Sm120PreemptMode::kDrainOnly : SelectSm120Mode(cur);
         // D3: inside a suspension batch the pulse is deferred to batch::End() (one pulse for all
         // Level-3 queues of the context suspended by the same scheduler operation).
+        (void)sm120_stream_->TakeStarvationFallback();   // a flag left by a batched suspension
         if (!sm120::batch::Defer(sm120_stream_.get(), last_preempt_mode_)) {
             sm120_stream_->PreemptStream(last_preempt_mode_);
+            if (sm120_stream_->TakeStarvationFallback()) {
+                // Round 2 starvation guard: nothing was armed. Let only the head kernel finish (a plain
+                // Level-1 wait would wait for all in-flight work), then preempt the rest.
+                CountRoute(kRouteStarvationLv1);
+                static const int64_t head_wait_us = [] {
+                    int64_t v = 2000;
+                    GetEnvInt64("XSCHED_SM120_STARVATION_HEAD_WAIT_MS", v);
+                    return v * 1000;
+                }();
+                if (head_wait_us > 0 && WaitHeadEvent(head_wait_us) &&
+                    Driver::StreamQuery(kStream) == CUDA_ERROR_NOT_READY) {
+                    sm120_stream_->PreemptStream(last_preempt_mode_);
+                }
+            }
         }
         return;
     }
@@ -491,6 +537,7 @@ void CudaQueueLv3Trap::Reactivate(const CommandLog &log)
                 (active_idx == 0 || static_cast<uint64_t>(cmd->GetIdx()) == active_idx)) {
                 sm120_stream_->EnqueuePostRestoreClear(kStream);
                 cleared_post_active = true;
+                RecordHeadEvent();   // round 2 starvation guard
             }
         }
         if (!cleared_post_active && log.empty()) {
@@ -503,6 +550,7 @@ void CudaQueueLv3Trap::Reactivate(const CommandLog &log)
                 this->Launch(cur);
                 sm120_stream_->EnqueuePostRestoreClear(kStream);
                 cleared_post_active = true;
+                RecordHeadEvent();   // round 2 starvation guard
             }
         }
         if (!cleared_post_active) {
